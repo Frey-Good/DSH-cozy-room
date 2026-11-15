@@ -1421,7 +1421,7 @@
           let top;
           if (input) {
             left = input.rect.right - PET_W - 24;
-            top = input.rect.top - PET_H - 12;
+            top = input.rect.top - PET_H + 10;
           } else {
             // TASKS/009 §2.3 — no composer found: fall back to the bottom-right
             // corner and warn exactly once (DSH redesigns must not break us).
