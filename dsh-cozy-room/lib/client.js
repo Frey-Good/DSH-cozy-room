@@ -1780,17 +1780,13 @@
         }
         function greet() {
           clearPetTimers();
-          playPet('surprised', false);
-          petTimerA = setTimeout(function () {
-            petTimerA = 0;
-            if (!out) return;
-            playPet('wave', false);
-          }, 2600);
+          // Edge card: rise into the upper-body idle instead of a standing wave.
+          playEdgeClip('appear', true);
           petTimerB = setTimeout(function () {
             petTimerB = 0;
             if (!out) return;
             petIdle();
-          }, 7600);
+          }, 1500);
         }
 
         function setOut(on, opts) {
