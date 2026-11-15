@@ -50,7 +50,7 @@
       // clips land, swap `file` here and nowhere else. Until then the two
       // long-lived states reuse the room clips and the one-shots degrade.
       const EDGE_CLIPS = {
-        idle: { file: '待机呼吸休闲.webm', loop: true },   // → 边沿-待机.webm
+        idle: { file: '边沿-待机.webm', loop: true },
         sleep: { file: '睡觉-循环.webm', loop: true },     // → 边沿-睡觉.webm
         appear: { file: '待机呼吸休闲.webm', loop: true }, // → 边沿-出来.webm
         leave: { file: '待机呼吸休闲.webm', loop: true },  // → 边沿-回去.webm
