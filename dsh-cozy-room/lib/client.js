@@ -1376,6 +1376,7 @@
 
         let cachedInputEl = null;
         let cachedInputAt = 0;
+        let cachedInputKind = '';
 
         function walkRoots(root, cb) {
           cb(root);
@@ -1413,7 +1414,7 @@
           // Reuse the last hit while it is still in the document and visible.
           if (cachedInputEl && cachedInputEl.isConnected) {
             const rect = visibleInputBox(cachedInputEl);
-            if (rect) return { el: cachedInputEl, rect, kind: 'cached' };
+            if (rect) return { el: cachedInputEl, rect, kind: cachedInputKind || 'cached' };
           }
           for (let g = 0; g < CHAT_INPUT_SELECTORS.length; g += 1) {
             const group = CHAT_INPUT_SELECTORS[g];
@@ -1423,6 +1424,7 @@
             if (best) {
               best.kind = group.kind;
               cachedInputEl = best.el;
+              cachedInputKind = best.kind;
               cachedInputAt = Date.now();
               return best;
             }
@@ -1432,6 +1434,7 @@
           if (loose) {
             loose.kind = 'heuristic';
             cachedInputEl = loose.el;
+            cachedInputKind = loose.kind;
             cachedInputAt = Date.now();
             return loose;
           }
