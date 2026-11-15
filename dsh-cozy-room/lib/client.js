@@ -64,27 +64,27 @@
         idle20m: 20,
         typing: 15,
         working: 10,
-        out40m: 15,
+        out40m: 8,
         nearHour: 40,
         night: -60,
         sleeping: -80,
         reading: -70,
         justOut10m: -60,
         outPerHour: -100,
-        mood: 10,
+        mood: 6,
       };
       const COMPANION_TIMING = {
         tickMs: 60 * 1000,
-        stayMinMs: 10 * 60 * 1000,
-        stayMaxMs: 40 * 60 * 1000,
+        stayMinMs: 8 * 60 * 1000,
+        stayMaxMs: 25 * 60 * 1000,
         sleepMaxMs: 30 * 60 * 1000,
-        idleInteractMs: 20 * 60 * 1000,
-        outGapMs: 40 * 60 * 1000,
+        idleInteractMs: 60 * 60 * 1000,
+        outGapMs: 120 * 60 * 1000,
         justOutMs: 10 * 60 * 1000,
         outWindowMs: 60 * 60 * 1000,
-        outCapPerHour: 2,
+        outCapPerHour: 1,
         typingHoldMs: 45 * 1000,
-        scoreFloor: 10,
+        scoreFloor: 45,
       };
       // TASKS/009 §2.1 — composer selectors, most specific first. A DSH redesign
       // that changes the markup only needs this list updated (nothing throws if
@@ -163,6 +163,7 @@
         }
 
         let companionState = 'room'; // room | out | edge | edgeSleep | back
+        let cardPinnedByUser = false;
         let companionTimer = 0;
         let edgeTransitionTimer = 0;
         let playUntil = 0;
@@ -1482,6 +1483,15 @@
 
         function placeCardAtAnchor() {
           if (!petWrap) return null;
+          // Once the user drags her somewhere, keep that spot (clamped on resize).
+          if (cardPinnedByUser) {
+            const left = parseFloat(petWrap.style.left) || 0;
+            const top = parseFloat(petWrap.style.top) || 0;
+            petWrap.style.left = Math.round(Math.max(12, Math.min(window.innerWidth - PET_W - 12, left))) + 'px';
+            petWrap.style.top = Math.round(Math.max(12, Math.min(window.innerHeight - PET_H - 12, top))) + 'px';
+            edgeBubblePosition();
+            return 'user';
+          }
           const input = findChatInput();
           let left;
           let top;
@@ -1700,7 +1710,8 @@
                 playPet('wave', false);
               }
             }
-            // Dragging is intentionally not persisted: the next recall re-anchors.
+            if (moved >= 6) cardPinnedByUser = true;
+            // Dragging is intentionally not persisted across recalls.
           });
 
           document.body.appendChild(petWrap);
@@ -1868,6 +1879,7 @@
               lastInteractAt = nowMs();
             }
             buildPet();
+            cardPinnedByUser = false;
             placeCardAtAnchor(); // every recall starts from the chat-input anchor
             petWrap.style.display = 'block';
             companionState = 'out';
