@@ -5,13 +5,14 @@
       const inject = [];
       const KEY = 'cozy-room-settings';
       const OUT_KEY = 'cozy-room-out';
+      const EDGE_USED_KEY = 'cozy-room-edge-used';
       // Weather keys and timings are frozen by docs/weather-contract.md.
       const GEO_KEY = 'cozy-room-geo';
       const WEATHER_CACHE_KEY = 'cozy-room-weather-cache';
       const WEATHER_REFRESH_MS = 20 * 60 * 1000;
       const WEATHER_TIMEOUT_MS = 8000;
       let BASE = 'http://127.0.0.1:8140';
-      const BUILD_ID = 'dsh-cozy-room:1.1.0';
+      const BUILD_ID = 'dsh-cozy-room:1.3.0';
       let roomOrigin = '';
       const DEFAULTS = {
         followWork: true,
@@ -30,6 +31,11 @@
         randomActions: true,
         autoChores: true,
         roomLife: true,
+        // TASKS/009 §1 — companion shape. auto = she decides; room = never leaves
+        // the wallpaper; edge = pinned above the composer.
+        companionMode: 'auto',
+        hourlyReminder: true,
+        canComeOut: true,
       };
       const CLIPS = {
         idle: '待机呼吸休闲.webm',
@@ -40,6 +46,83 @@
         think: '工作状态-思考冒泡.webm',
         surprised: '点击回应-害羞惊讶.webm',
       };
+      // TASKS/009 §7 — the only place edge clip names live. When the 边沿-*.webm
+      // clips land, swap `file` here and nowhere else. Until then the two
+      // long-lived states reuse the room clips and the one-shots degrade.
+      const EDGE_CLIPS = {
+        idle: { file: '待机呼吸休闲.webm', loop: true },   // → 边沿-待机.webm
+        sleep: { file: '睡觉-循环.webm', loop: true },     // → 边沿-睡觉.webm
+        appear: { file: '待机呼吸休闲.webm', loop: true }, // → 边沿-出来.webm
+        leave: { file: '待机呼吸休闲.webm', loop: true },  // → 边沿-回去.webm
+        remind: { file: '点击回应-元气挥手.webm', loop: false }, // → 边沿-提醒.webm
+      };
+      // TASKS/009 §3 — weights are data on purpose so they can be tuned without
+      // touching the state machine.
+      const COMPANION_SCORE = {
+        idle20m: 20,
+        typing: 15,
+        working: 10,
+        out40m: 15,
+        nearHour: 40,
+        night: -60,
+        sleeping: -80,
+        reading: -70,
+        justOut10m: -60,
+        outPerHour: -100,
+        mood: 10,
+      };
+      const COMPANION_TIMING = {
+        tickMs: 60 * 1000,
+        stayMinMs: 10 * 60 * 1000,
+        stayMaxMs: 40 * 60 * 1000,
+        sleepMaxMs: 30 * 60 * 1000,
+        idleInteractMs: 20 * 60 * 1000,
+        outGapMs: 40 * 60 * 1000,
+        justOutMs: 10 * 60 * 1000,
+        outWindowMs: 60 * 60 * 1000,
+        outCapPerHour: 2,
+        typingHoldMs: 45 * 1000,
+        scoreFloor: 10,
+      };
+      // TASKS/009 §2.1 — composer selectors, most specific first. A DSH redesign
+      // that changes the markup only needs this list updated (nothing throws if
+      // none match: the card falls back to the bottom-right corner).
+      const CHAT_INPUT_SELECTORS = [
+        { sel: 'textarea', kind: 'textarea' },
+        { sel: '[contenteditable="true"]', kind: 'contenteditable' },
+        { sel: '[role="textbox"]', kind: 'textbox' },
+      ];
+      // TASKS/009 §4.2 — idle variants while she waits on the composer. Only the
+      // two current clips exist; add 'look' / 'yawn' here when 边沿-看你 /
+      // 边沿-打哈欠 land.
+      const EDGE_IDLE_CYCLE = ['idle', 'remind'];
+      const EDGE_IDLE_MIN_MS = 4 * 60 * 1000;
+      const EDGE_IDLE_MAX_MS = 7 * 60 * 1000;
+      const COME_OUT_LINES = ['我出来啦。', '出来陪你一会儿。', '路过，看看你在干嘛。'];
+      const GO_BACK_LINES = ['我回去啦。', '先回房间了。', '回去躺一会儿。'];
+      const EDGE_SLEEP_LINES = ['那我趴一会儿…', '眯一下。'];
+      // TASKS/009 §5 — offline fallback. 18 lines, 3-day no-repeat window.
+      const REMINDER_POOL = [
+        '一小时了，起来走两步？',
+        '窗外的光不错，去看一眼。',
+        '水杯空了吧，顺便接杯水。',
+        '坐太久了，伸个懒腰。',
+        '眼睛歇一会儿，看看远处。',
+        '肩膀是不是又耸起来了？',
+        '起来动动，别一直坐着。',
+        '这一小时过得挺快。',
+        '要不要去阳台透透气？',
+        '记得喝水，别等渴了。',
+        '脖子有点僵了吧，转一转。',
+        '站起来走两圈再回来。',
+        '手边有水吗？喝一口。',
+        '窗边站一会儿，眼睛会舒服点。',
+        '该歇一下了，别硬撑。',
+        '一小时一次的提醒，来啦。',
+        '慢慢呼吸一下，放松肩膀。',
+        '起身接杯水，顺便看看外面。',
+      ];
+      const REMINDER_KEEP_MS = 3 * 24 * 60 * 60 * 1000;
 
       function apply() {
         if (document.getElementById('dsh-cozy-room-bg')) return;
@@ -57,6 +140,38 @@
         let roomClip = '';
         let wakeClicks = 0;
         let wakeNeed = 3 + Math.floor(Math.random() * 3);
+
+        // ------------------------------------------------ companion (TASKS/009)
+        // Test clock hook: `window.__COZY_CLOCK = ts` or a function returning ts.
+        // Every deadline below goes through nowMs(), so a mocked clock drives the
+        // whole state machine and the hourly reminder without touching real time.
+        function nowMs() {
+          const o = window.__COZY_CLOCK;
+          if (typeof o === 'function') {
+            try { const v = Number(o()); if (isFinite(v)) return v; } catch (error) {}
+          }
+          if (typeof o === 'number' && isFinite(o)) return o;
+          return Date.now();
+        }
+
+        let companionState = 'room'; // room | out | edge | edgeSleep | back
+        let companionTimer = 0;
+        let edgeTransitionTimer = 0;
+        let playUntil = 0;
+        let edgeSleepAt = 0;
+        let idleSwapAt = 0;
+        let lastInteractAt = nowMs();
+        let lastOutAt = 0;
+        let outTimes = [];
+        let lastUserTypingAt = 0;
+        let edgeBubbleEl = null;
+        let edgeBubbleTimer = 0;
+        let fallbackWarned = false;
+        let reminderTickTimer = 0;
+        let reminderPlanKey = '';
+        let reminderPlanMinute = -1;
+        let lastRemindedHour = '';
+        let hiddenAt = 0;
 
         // Weather data-layer state. This layer only fetches, caches and posts;
         // the room owns the HUD, sky, light and particles.
@@ -373,6 +488,17 @@
               recall.textContent = roomSleeping ? '💤' : '🐾';
               recall.title = roomSleeping ? '她在睡觉，多点几下' : '把她召到桌面';
             }
+            // TASKS/009 §6 + acceptance 3 — asleep or reading must never sit on
+            // the composer; retract now instead of waiting for the next tick.
+            if (out && (isRoomAsleep() || isRoomReading())) {
+              autoRetract('room-state');
+            } else if (settings.companionMode === 'edge' && !out
+              && !isRoomAsleep() && !isRoomReading()) {
+              // Pinned mode: come back once she is awake and not reading.
+              outTimes.push(nowMs());
+              setOut(true, { auto: true, greet: false });
+              playUntil = 0;
+            }
             return;
           }
           if (event.data.type !== 'cozy-room-library') return;
@@ -477,6 +603,42 @@
           return box;
         }
 
+        function selectRow(label, options, value, onChange) {
+          const row = document.createElement('label');
+          Object.assign(row.style, {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '6px 0',
+            borderTop: '1px solid rgba(255,255,255,.07)',
+          });
+          const span = document.createElement('span');
+          span.textContent = label;
+          span.style.opacity = '.92';
+          const sel = document.createElement('select');
+          options.forEach(function (pair) {
+            const opt = document.createElement('option');
+            opt.value = pair[0];
+            opt.textContent = pair[1];
+            if (value === pair[0]) opt.selected = true;
+            sel.appendChild(opt);
+          });
+          Object.assign(sel.style, {
+            background: 'rgba(255,255,255,.08)',
+            color: '#e9edf5',
+            border: '1px solid rgba(255,255,255,.14)',
+            borderRadius: '8px',
+            padding: '3px 6px',
+            fontSize: '12px',
+            cursor: 'pointer',
+          });
+          sel.addEventListener('change', function () { onChange(sel.value); });
+          row.appendChild(span);
+          row.appendChild(sel);
+          panel.appendChild(row);
+          return sel;
+        }
+
         // --- time / weather settings (docs/weather-contract.md §2) ---
         timeSyncBox = toggleRow('时间同步', 'timeSync');
         const weatherSyncBox = toggleRow('天气同步', 'weatherSync', function (on) {
@@ -528,6 +690,28 @@
         toggleRow('在房间里走动', 'wander');
         toggleRow('猫会走动', 'catRoam');
         toggleRow('鼠标带动房间', 'parallax');
+
+        // TASKS/009 §8 — companion shape and reminder switches.
+        selectRow(
+          '陪伴方式',
+          [['auto', '自主'], ['room', '只在房间'], ['edge', '只在框上']],
+          settings.companionMode === 'room' || settings.companionMode === 'edge' ? settings.companionMode : 'auto',
+          function (value) {
+            settings.companionMode = value;
+            save();
+            postSettings();
+            applyCompanionMode('settings');
+          }
+        );
+        toggleRow('每小时提醒', 'hourlyReminder', function (on) {
+          // Re-plan the current hour so the switch takes effect immediately.
+          reminderPlanKey = '';
+          if (on) checkHourly(false);
+        });
+        toggleRow('允许她出来', 'canComeOut', function (on) {
+          if (!on) autoRetract('settings');
+          else applyCompanionMode('settings');
+        });
 
         const paceRow = document.createElement('label');
         Object.assign(paceRow.style, {
@@ -698,6 +882,470 @@
         const PET_W = 160;
         const PET_H = 180;
 
+        // ------------------------------------------------ companion core (009)
+        // Room state helpers. The room already publishes {sleeping, clip}; we do
+        // not read the composer, files or anything else from the frame.
+        function isRoomAsleep() {
+          return roomSleeping || /liePhone|lieSleep|sleepLoop|sleepStart/.test(roomClip || '');
+        }
+        function isRoomReading() {
+          return /read/i.test(roomClip || '');
+        }
+        function isRoomWorking() {
+          return /^(code|work)/i.test(roomClip || '');
+        }
+
+        function outTimesLastHour() {
+          const now = nowMs();
+          outTimes = outTimes.filter(function (t) { return t <= now && now - t < COMPANION_TIMING.outWindowMs; });
+          return outTimes;
+        }
+
+        function noteInteract() {
+          lastInteractAt = nowMs();
+          if (out && settings.companionMode === 'auto') {
+            // Petting extends the visit by at least another 10 minutes, never
+            // past the stay ceiling.
+            playUntil = Math.max(playUntil, nowMs() + COMPANION_TIMING.stayMinMs);
+          }
+        }
+
+        // TASKS/009 §3 — additive score + a small random mood, not "pick the max".
+        function scoreCompanion() {
+          const now = nowMs();
+          const d = new Date(now);
+          const h = d.getHours();
+          const m = d.getMinutes();
+          const detail = {};
+          let score = 0;
+          const add = function (key, value) {
+            score += value;
+            detail[key] = value;
+          };
+
+          if (now - lastInteractAt > COMPANION_TIMING.idleInteractMs) add('idle20m', COMPANION_SCORE.idle20m);
+          if (lastUserTypingAt && now - lastUserTypingAt < COMPANION_TIMING.typingHoldMs) add('typing', COMPANION_SCORE.typing);
+          if (isRoomWorking()) add('working', COMPANION_SCORE.working);
+          if (lastOutAt && now - lastOutAt > COMPANION_TIMING.outGapMs) add('out40m', COMPANION_SCORE.out40m);
+          if (m >= 55) add('nearHour', COMPANION_SCORE.nearHour);
+          if (h >= 23 || h < 8) add('night', COMPANION_SCORE.night);
+          if (isRoomAsleep()) add('sleeping', COMPANION_SCORE.sleeping);
+          if (isRoomReading()) add('reading', COMPANION_SCORE.reading);
+          if (lastOutAt && now - lastOutAt < COMPANION_TIMING.justOutMs) add('justOut10m', COMPANION_SCORE.justOut10m);
+          if (outTimesLastHour().length >= COMPANION_TIMING.outCapPerHour) add('outPerHour', COMPANION_SCORE.outPerHour);
+
+          const mood = Math.round((Math.random() * 2 - 1) * COMPANION_SCORE.mood);
+          detail.mood = mood;
+          return { score: score + mood, detail: detail };
+        }
+
+        // ------------------------------------------------ edge card visuals
+        function playEdgeClip(kind, loop) {
+          const def = EDGE_CLIPS[kind] || EDGE_CLIPS.idle;
+          if (!petVideo) return;
+          petState = kind;
+          petVideo.loop = loop === undefined ? !!def.loop : !!loop;
+          petVideo.src = BASE + '/assets/webm/' + encodeURIComponent(def.file);
+          const p = petVideo.play();
+          if (p && p.catch) p.catch(function () {});
+        }
+
+        function ensureBubble() {
+          if (edgeBubbleEl) return edgeBubbleEl;
+          edgeBubbleEl = document.createElement('div');
+          edgeBubbleEl.id = 'dsh-cozy-edge-bubble';
+          Object.assign(edgeBubbleEl.style, {
+            position: 'fixed',
+            display: 'none',
+            maxWidth: '240px',
+            padding: '7px 11px',
+            borderRadius: '12px',
+            background: 'rgba(255,255,255,.97)',
+            color: '#2b3340',
+            font: '12px/1.5 "PingFang SC","Microsoft YaHei",system-ui,sans-serif',
+            boxShadow: '0 6px 18px rgba(0,0,0,.2)',
+            border: '1px solid rgba(0,0,0,.06)',
+            cursor: 'pointer',
+            zIndex: '2147482550',
+            whiteSpace: 'normal',
+            wordBreak: 'break-word',
+          });
+          edgeBubbleEl.addEventListener('click', function (e) {
+            e.stopPropagation();
+            hideBubble();
+          });
+          document.body.appendChild(edgeBubbleEl);
+          return edgeBubbleEl;
+        }
+
+        function edgeBubblePosition() {
+          if (!edgeBubbleEl || !petWrap || edgeBubbleEl.style.display === 'none') return;
+          const r = petWrap.getBoundingClientRect();
+          const w = Math.min(240, Math.max(160, edgeBubbleEl.offsetWidth || 200));
+          const hgt = edgeBubbleEl.offsetHeight || 42;
+          let left = r.left + r.width / 2 - w / 2;
+          left = Math.max(8, Math.min(window.innerWidth - w - 8, left));
+          let top = r.top - hgt - 8;
+          if (top < 8) top = Math.min(window.innerHeight - hgt - 8, r.bottom + 6);
+          edgeBubbleEl.style.left = Math.round(left) + 'px';
+          edgeBubbleEl.style.top = Math.round(top) + 'px';
+        }
+
+        function hideBubble() {
+          if (edgeBubbleTimer) { clearTimeout(edgeBubbleTimer); edgeBubbleTimer = 0; }
+          if (edgeBubbleEl) edgeBubbleEl.style.display = 'none';
+        }
+
+        function edgeSay(text, ms) {
+          const t = String(text || '').trim();
+          if (!t) return;
+          const el = ensureBubble();
+          el.textContent = t;
+          el.style.display = 'block';
+          edgeBubblePosition();
+          el.animate(
+            [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }],
+            { duration: 180, easing: 'ease-out', fill: 'both' }
+          );
+          if (edgeBubbleTimer) clearTimeout(edgeBubbleTimer);
+          edgeBubbleTimer = setTimeout(function () { edgeBubbleTimer = 0; hideBubble(); }, ms || 6000);
+        }
+
+        // "Bubble only, stay in the room" (TASKS/009 §5) — no character card.
+        function roomBubble(text, ms) {
+          const t = String(text || '').trim();
+          if (!t) return;
+          const input = findChatInput();
+          const w = 260;
+          const el = document.createElement('div');
+          Object.assign(el.style, {
+            position: 'fixed',
+            maxWidth: w + 'px',
+            padding: '8px 12px',
+            borderRadius: '12px',
+            background: 'rgba(255,255,255,.97)',
+            color: '#2b3340',
+            font: '12px/1.5 "PingFang SC","Microsoft YaHei",system-ui,sans-serif',
+            boxShadow: '0 8px 22px rgba(0,0,0,.22)',
+            zIndex: '2147482400',
+            pointerEvents: 'none',
+          });
+          let left;
+          let top;
+          if (input) {
+            left = input.rect.right - w - 24;
+            top = input.rect.top - 52;
+          } else {
+            left = window.innerWidth - w - 24;
+            top = window.innerHeight - 140;
+          }
+          el.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, left)) + 'px';
+          el.style.top = Math.max(8, top) + 'px';
+          el.textContent = t;
+          document.body.appendChild(el);
+          el.animate(
+            [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'translateY(0)' }],
+            { duration: 200, easing: 'ease-out', fill: 'both' }
+          );
+          setTimeout(function () {
+            const out2 = el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: 'forwards' });
+            out2.onfinish = function () { el.remove(); };
+          }, ms || 8000);
+        }
+
+        // ------------------------------------------------ state machine
+        function startEdgeStay() {
+          const now = nowMs();
+          const span = COMPANION_TIMING.stayMaxMs - COMPANION_TIMING.stayMinMs;
+          playUntil = now + COMPANION_TIMING.stayMinMs + Math.random() * span;
+          edgeSleepAt = 0;
+          idleSwapAt = 0;
+          clearAutoReturn();
+        }
+
+        function autoComeOut(reason) {
+          if (settings.companionMode === 'room' || !settings.canComeOut) return false;
+          if (isRoomAsleep() || isRoomReading()) return false;
+          if (out) return false;
+          outTimes.push(nowMs());
+          setOut(true, { auto: true, greet: false });
+          startEdgeStay();
+          edgeSay(COME_OUT_LINES[Math.floor(Math.random() * COME_OUT_LINES.length)], 3200);
+          return true;
+        }
+
+        function endEdgeStay() {
+          if (!out) return;
+          if (Math.random() < 0.5) {
+            companionState = 'edgeSleep';
+            edgeSleepAt = nowMs();
+            playEdgeClip('sleep', true);
+            edgeSay(EDGE_SLEEP_LINES[Math.floor(Math.random() * EDGE_SLEEP_LINES.length)], 3400);
+          } else {
+            goBack('stay-end');
+          }
+        }
+
+        function goBack(reason) {
+          if (!out) return;
+          edgeSay(GO_BACK_LINES[Math.floor(Math.random() * GO_BACK_LINES.length)], 2400);
+          playUntil = 0;
+          edgeSleepAt = 0;
+          companionState = 'back';
+          setOut(false, { auto: true });
+        }
+
+        function autoRetract(reason) {
+          if (!out) return;
+          playUntil = 0;
+          edgeSleepAt = 0;
+          companionState = 'back';
+          hideBubble();
+          setOut(false, { auto: true, quiet: true });
+        }
+
+        function evaluateCompanion() {
+          if (settings.companionMode !== 'auto' || !settings.canComeOut) return;
+          if (out) return;
+          if (isRoomAsleep() || isRoomReading()) return;
+          if (outTimesLastHour().length >= COMPANION_TIMING.outCapPerHour) return;
+          const r = scoreCompanion();
+          if (r.score < COMPANION_TIMING.scoreFloor) return;
+          autoComeOut('score');
+        }
+
+        function tickCompanion() {
+          if (document.hidden) return;
+          const now = nowMs();
+          if (out) {
+            if (companionState === 'edgeSleep') {
+              if (edgeSleepAt && now - edgeSleepAt >= COMPANION_TIMING.sleepMaxMs) goBack('sleep-timeout');
+              return;
+            }
+            maybeSwapIdle(now);
+            if (settings.companionMode === 'edge') return; // pinned by the user
+            if (playUntil && now >= playUntil) endEdgeStay();
+            return;
+          }
+          evaluateCompanion();
+        }
+
+        // TASKS/009 §4.2 — she must not freeze on one clip for the whole visit.
+        function maybeSwapIdle(now) {
+          if (companionState !== 'edge' || EDGE_IDLE_CYCLE.length < 2) return;
+          if (!idleSwapAt) {
+            idleSwapAt = now + EDGE_IDLE_MIN_MS + Math.random() * (EDGE_IDLE_MAX_MS - EDGE_IDLE_MIN_MS);
+            return;
+          }
+          if (now < idleSwapAt) return;
+          idleSwapAt = 0;
+          const next = EDGE_IDLE_CYCLE[Math.floor(Math.random() * EDGE_IDLE_CYCLE.length)];
+          if (next !== 'idle') playEdgeClip(next, false);
+        }
+
+        function applyCompanionMode(reason) {
+          const mode = settings.companionMode;
+          if (mode === 'room') {
+            if (out) autoRetract(reason);
+            playUntil = 0;
+            edgeSleepAt = 0;
+            return;
+          }
+          if (mode === 'edge') {
+            if (isRoomAsleep() || isRoomReading()) {
+              if (out) autoRetract(reason);
+              return;
+            }
+            if (!out) {
+              outTimes.push(nowMs());
+              setOut(true, { auto: true, greet: false });
+            }
+            playUntil = 0; // pinned: no stay deadline
+            edgeSleepAt = 0;
+            return;
+          }
+          // auto: keep an explicit previous "out" state, otherwise idle.
+          if (settings.canComeOut && out) startEdgeStay();
+        }
+
+        // ------------------------------------------------ hourly reminder
+        function hourKeyOf(d) {
+          return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate() + 'T' + d.getHours();
+        }
+
+        function planReminderMinute(key, minute) {
+          if (reminderPlanKey !== key) {
+            reminderPlanKey = key;
+            // First sighting inside HH:00–03 honours the current minute so a
+            // mocked clock at HH:02 always fires; at HH:00 we pick at random.
+            reminderPlanMinute = minute === 0 ? Math.floor(Math.random() * 4) : Math.min(minute, 3);
+          }
+          return reminderPlanMinute;
+        }
+
+        function usedReminders() {
+          try {
+            const a = JSON.parse(localStorage.getItem(EDGE_USED_KEY) || '[]');
+            return Array.isArray(a) ? a : [];
+          } catch (error) { return []; }
+        }
+
+        function rememberReminder(text) {
+          const now = nowMs();
+          const keep = usedReminders().filter(function (x) {
+            return x && typeof x.text === 'string' && isFinite(x.ts) && now - x.ts < REMINDER_KEEP_MS;
+          });
+          keep.push({ text: text, ts: now });
+          try { localStorage.setItem(EDGE_USED_KEY, JSON.stringify(keep.slice(-80))); } catch (error) {}
+        }
+
+        function pickFromPool() {
+          const now = nowMs();
+          const used = {};
+          usedReminders().forEach(function (x) {
+            if (x && now - x.ts < REMINDER_KEEP_MS) used[x.text] = 1;
+          });
+          const fresh = REMINDER_POOL.filter(function (t) { return !used[t]; });
+          const list = fresh.length ? fresh : REMINDER_POOL;
+          const text = list[Math.floor(Math.random() * list.length)];
+          rememberReminder(text);
+          return text;
+        }
+
+        function reminderText() {
+          return new Promise(function (resolve) {
+            let done = false;
+            const finish = function (text) {
+              if (done) return;
+              done = true;
+              resolve(text);
+            };
+            const ctrl = new AbortController();
+            const timer = setTimeout(function () {
+              try { ctrl.abort(); } catch (error) {}
+              finish(pickFromPool());
+            }, 8000);
+            fetch(BASE + '/quip', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ kind: '整点提醒：提醒用户起来活动一下' }),
+              signal: ctrl.signal,
+              cache: 'no-store',
+            }).then(function (res) {
+              if (!res.ok) throw new Error('http ' + res.status);
+              return res.json();
+            }).then(function (data) {
+              clearTimeout(timer);
+              const text = data && data.ok && typeof data.text === 'string' ? data.text.trim() : '';
+              if (text) {
+                rememberReminder(text);
+                finish(text);
+                return;
+              }
+              finish(pickFromPool());
+            }).catch(function () {
+              clearTimeout(timer);
+              if (done) return;
+              finish(pickFromPool());
+            });
+          });
+        }
+
+        function sayReminder() {
+          lastInteractAt = nowMs();
+          if (out) playEdgeClip('remind', false); // stretch / point out of the window
+          reminderText().then(function (text) {
+            if (!text) return;
+            if (out) edgeSay(text, 9000);
+            else roomBubble(text, 8000);
+          });
+        }
+
+        function fireReminder() {
+          if (isRoomAsleep()) return; // asleep: skip this hour
+          if (isRoomReading()) {
+            if (Math.random() < 0.6) return; // reading: usually skip
+            reminderText().then(function (t) { roomBubble(t, 8000); });
+            return;
+          }
+          if (out) {
+            sayReminder();
+            return;
+          }
+          if (settings.companionMode === 'room' || !settings.canComeOut) {
+            reminderText().then(function (t) { roomBubble(t, 8000); });
+            return;
+          }
+          autoComeOut('reminder');
+          const delay = 5000 + Math.random() * 15000;
+          setTimeout(function () { sayReminder(); }, delay);
+        }
+
+        function checkHourly(force) {
+          if (!settings.hourlyReminder) return;
+          if (document.hidden && !force) return;
+          const d = new Date(nowMs());
+          const key = hourKeyOf(d);
+          const minute = d.getMinutes();
+          const target = planReminderMinute(key, minute);
+          if (minute !== target) return;
+          if (lastRemindedHour === key) return;
+          lastRemindedHour = key;
+          fireReminder();
+        }
+
+        // ------------------------------------------------ timers / lifecycle
+        function startCompanionTimers() {
+          if (!companionTimer) {
+            companionTimer = setInterval(function () {
+              try { tickCompanion(); } catch (error) { console.warn('[cozy-room] companion tick failed', error); }
+            }, COMPANION_TIMING.tickMs);
+          }
+          if (!reminderTickTimer) {
+            // Minute resolution: 15s keeps HH:02 from being skipped.
+            reminderTickTimer = setInterval(function () {
+              try { checkHourly(false); } catch (error) { console.warn('[cozy-room] reminder tick failed', error); }
+            }, 15000);
+          }
+        }
+
+        function stopCompanionTimers() {
+          if (companionTimer) { clearInterval(companionTimer); companionTimer = 0; }
+          if (reminderTickTimer) { clearInterval(reminderTickTimer); reminderTickTimer = 0; }
+        }
+
+        document.addEventListener('visibilitychange', function () {
+          if (document.hidden) {
+            hiddenAt = nowMs();
+            stopCompanionTimers();
+            return;
+          }
+          if (!hiddenAt) return;
+          const gap = nowMs() - hiddenAt;
+          hiddenAt = 0;
+          // Shift every deadline so coming back never fires a burst of catch-up.
+          if (playUntil) playUntil += gap;
+          if (edgeSleepAt) edgeSleepAt += gap;
+          lastInteractAt += gap;
+          if (lastOutAt) lastOutAt += gap;
+          if (lastUserTypingAt) lastUserTypingAt += gap;
+          reminderPlanKey = '';
+          startCompanionTimers();
+        });
+
+        // "User is typing" feeds the score. Capture phase, timestamp only — the
+        // composer value is never read (TASKS/009 §10).
+        document.addEventListener('input', function (event) {
+          const t = event.target;
+          if (!t) return;
+          const tag = String(t.tagName || '').toUpperCase();
+          if (tag === 'TEXTAREA'
+            || (tag === 'INPUT' && String(t.type || '').toLowerCase() === 'text')
+            || t.isContentEditable) {
+            lastUserTypingAt = nowMs();
+          }
+        }, true);
+
         // Every recall anchors the card above the chat input, not at the last
         // dragged spot: right edge aligned to the input's right edge minus 24px,
         // bottom edge 12px above the input's top edge.
@@ -710,10 +1358,7 @@
         }
 
         function findChatInput() {
-          const groups = [
-            { sel: 'textarea', kind: 'textarea' },
-            { sel: '[contenteditable="true"]', kind: 'contenteditable' },
-          ];
+          const groups = CHAT_INPUT_SELECTORS;
           for (let g = 0; g < groups.length; g += 1) {
             const nodes = document.querySelectorAll(groups[g].sel);
             let best = null;
@@ -731,7 +1376,7 @@
         }
 
         function findChatElement() {
-          const groups = ['textarea', '[contenteditable="true"]'];
+          const groups = CHAT_INPUT_SELECTORS.map(function (g) { return g.sel; });
           for (let g = 0; g < groups.length; g += 1) {
             const nodes = document.querySelectorAll(groups[g]);
             let best = null;
@@ -778,13 +1423,20 @@
             left = input.rect.right - PET_W - 24;
             top = input.rect.top - PET_H - 12;
           } else {
+            // TASKS/009 §2.3 — no composer found: fall back to the bottom-right
+            // corner and warn exactly once (DSH redesigns must not break us).
             left = window.innerWidth - PET_W - 24;
-            top = Math.round(window.innerHeight * 0.33) - PET_H;
+            top = window.innerHeight - PET_H - 96;
+            if (!fallbackWarned) {
+              fallbackWarned = true;
+              console.warn('[cozy-room] chat input not found; edge card falls back to the bottom-right corner');
+            }
           }
           left = Math.max(12, Math.min(window.innerWidth - PET_W - 12, left));
           top = Math.max(12, Math.min(window.innerHeight - PET_H - 12, top));
           petWrap.style.left = Math.round(left) + 'px';
           petWrap.style.top = Math.round(top) + 'px';
+          edgeBubblePosition();
           return input ? input.kind : 'fallback';
         }
 
@@ -804,9 +1456,10 @@
           if (p && p.catch) p.catch(function () {});
         }
         function petIdle() {
-          // While she is out on the desktop she stays awake; if nobody plays with
-          // her for a while she walks back into the room (see resetAutoReturn).
-          playPet('idle', true);
+          // Awake on the desktop. The visit ends through tickCompanion()/playUntil,
+          // not a fixed timer, so a 10–40 minute stay is never cut short.
+          if (companionState === 'edgeSleep') return;
+          playEdgeClip('idle', true);
         }
 
         // Auto-return: 1–5 minutes without interaction and she goes home.
@@ -822,14 +1475,10 @@
           autoReturnTimer = 0;
         }
         function resetAutoReturn() {
-          if (!out) return;
+          // TASKS/009 §4.2 — visit length is owned by startEdgeStay() + tickCompanion().
+          // The legacy 1–5 minute timer is retired here so it cannot cut a
+          // 10–40 minute stay short; keep the hook so old call sites stay harmless.
           clearAutoReturn();
-          const r = autoReturnRange();
-          const ms = r[0] + Math.random() * (r[1] - r[0]);
-          autoReturnTimer = setTimeout(function () {
-            autoReturnTimer = 0;
-            if (out) setOut(false);
-          }, ms);
         }
 
         function buildPet() {
@@ -922,9 +1571,13 @@
             });
             bar.appendChild(b);
           };
-          mk('💤', '让她睡觉', function () { playPet('sleep', true); });
-          mk('💻', '让她工作', function () { playPet('code', false); });
-          mk('↩', '送回房间', function () { setOut(false); });
+          mk('💤', '让她睡觉', function () {
+            companionState = 'edgeSleep';
+            edgeSleepAt = nowMs();
+            playEdgeClip('sleep', true);
+          });
+          mk('💻', '让她工作', function () { companionState = 'edge'; playPet('code', false); });
+          mk('↩', '送回房间', function () { goBack('manual'); });
           petWrap.appendChild(bar);
 
           petWrap.addEventListener('pointerenter', function () { bar.style.display = 'flex'; });
@@ -939,7 +1592,7 @@
 
           petWrap.addEventListener('pointerdown', function (e) {
             if (e.button !== 0) return;
-            resetAutoReturn();
+            noteInteract();
             clearPetTimers();
             dragging = true;
             moved = 0;
@@ -969,7 +1622,17 @@
             petWrap.style.cursor = 'grab';
             if (moved < 6) {
               clearPetTimers();
-              playPet('wave', false);
+              noteInteract();
+              if (companionState === 'edgeSleep') {
+                // TASKS/009 §4.4 — petting a sleeping edge card wakes her.
+                companionState = 'edge';
+                edgeSleepAt = 0;
+                if (settings.companionMode === 'auto') startEdgeStay();
+                edgeSay('唔…醒了。', 2200);
+                playEdgeClip('idle', true);
+              } else {
+                playPet('wave', false);
+              }
             }
             // Dragging is intentionally not persisted: the next recall re-anchors.
           });
@@ -1130,31 +1793,48 @@
           }, 7600);
         }
 
-        function setOut(on) {
+        function setOut(on, opts) {
+          opts = opts || {};
+          const wasOut = out;
           out = !!on;
           try { localStorage.setItem(OUT_KEY, out ? '1' : '0'); } catch (error) {}
           recall.textContent = out ? '↩' : (roomSleeping ? '💤' : '🐾');
           recall.title = out ? '把她送回壁纸' : (roomSleeping ? '她在睡觉，多点几下' : '把她召到桌面');
           if (out) {
+            if (!wasOut) {
+              lastOutAt = nowMs();
+              lastInteractAt = nowMs();
+            }
             buildPet();
             placeCardAtAnchor(); // every recall starts from the chat-input anchor
             petWrap.style.display = 'block';
+            companionState = 'out';
+            idleSwapAt = 0;
+            // TASKS/009 §4.1 — rise from below the composer, 300–500ms.
             petWrap.animate(
               [
-                { transform: 'scale(.55)', opacity: 0 },
-                { transform: 'scale(1.06)', opacity: 1, offset: 0.62 },
-                { transform: 'scale(1)', opacity: 1 },
+                { transform: 'translateY(26px) scale(.92)', opacity: 0 },
+                { transform: 'translateY(-3px) scale(1.02)', opacity: 1, offset: 0.66 },
+                { transform: 'translateY(0) scale(1)', opacity: 1 },
               ],
               { duration: 480, easing: 'cubic-bezier(.2,.8,.2,1)' }
             );
-            requestAnimationFrame(function () {
-              spawnFx(settings.fx);
-              greet();
-            });
+            requestAnimationFrame(function () { spawnFx(settings.fx); });
+            if (opts.greet === false) playEdgeClip('appear', true);
+            else greet();
+            if (edgeTransitionTimer) clearTimeout(edgeTransitionTimer);
+            edgeTransitionTimer = setTimeout(function () {
+              edgeTransitionTimer = 0;
+              if (!out || companionState !== 'out') return;
+              companionState = 'edge';
+            }, 480);
             resetAutoReturn();
           } else if (petWrap) {
             clearAutoReturn();
             clearPetTimers();
+            // Keep the "我回去啦" bubble on screen while the card fades out.
+            companionState = 'back';
+            playEdgeClip('leave', false);
             spawnFx(settings.fx);
             const leave = petWrap.animate(
               [
@@ -1166,6 +1846,7 @@
             leave.onfinish = function () {
               if (out) return;
               petWrap.style.display = 'none';
+              companionState = 'room';
               if (petVideo) petVideo.pause();
             };
           }
@@ -1346,7 +2027,12 @@
         recall.addEventListener('click', (event) => {
           event.stopPropagation();
           if (out) {
-            setOut(false);
+            goBack('manual');
+            return;
+          }
+          // TASKS/009 §1 — "room" means she never leaves the wallpaper.
+          if (settings.companionMode === 'room') {
+            roomBubble('我就在房间里陪你呀。', 4000);
             return;
           }
           if (roomSleeping) {
@@ -1357,6 +2043,7 @@
             wakeClicks = 0;
           }
           setOut(true);
+          startEdgeStay();
         });
 
         const home = roundButton('🏠', '进房间玩（Esc 退出）');
@@ -1748,6 +2435,62 @@
           get sleeping() { return roomSleeping; },
           get clip() { return roomClip; },
           get out() { return out; },
+          get companionState() { return companionState; },
+          get companion() {
+            return {
+              mode: settings.companionMode,
+              state: companionState,
+              out: out,
+              canComeOut: !!settings.canComeOut,
+              hourlyReminder: !!settings.hourlyReminder,
+              playUntil: playUntil,
+              edgeSleepAt: edgeSleepAt,
+              outLastHour: outTimesLastHour().length,
+              lastRemindedHour: lastRemindedHour,
+              fallbackWarned: fallbackWarned,
+              planKey: reminderPlanKey,
+              planMinute: reminderPlanMinute,
+            };
+          },
+          debugTick: function () {
+            try { tickCompanion(); } catch (error) { console.warn(error); }
+            try { checkHourly(true); } catch (error) { console.warn(error); }
+            return { state: companionState, out: out, lastRemindedHour: lastRemindedHour };
+          },
+          debugSetRoomState: function (s) {
+            s = s || {};
+            if (typeof s.sleeping === 'boolean') roomSleeping = s.sleeping;
+            if (typeof s.clip === 'string') roomClip = s.clip;
+            if (out && (isRoomAsleep() || isRoomReading())) autoRetract('debug');
+            return { sleeping: roomSleeping, clip: roomClip, out: out, state: companionState };
+          },
+          debugSetNow: function (ts) {
+            window.__COZY_CLOCK = ts;
+            // A fresh clock starts a fresh hour so acceptance can drive HH:02.
+            reminderPlanKey = '';
+            reminderPlanMinute = -1;
+            lastRemindedHour = '';
+            return ts;
+          },
+          debugSetOut: function (on) {
+            if (on) {
+              outTimes.push(nowMs());
+              setOut(true, { auto: true, greet: false });
+              startEdgeStay();
+            } else {
+              goBack('debug');
+            }
+            return out;
+          },
+          debugScore: function () { return scoreCompanion(); },
+          debugReminder: function () { fireReminder(); return true; },
+          // Pops N fallback lines in a row so acceptance can prove no repeat.
+          debugPickPool: function (n) {
+            const got = [];
+            for (let i = 0; i < (n || 3); i += 1) got.push(pickFromPool());
+            return got;
+          },
+          debugClearOutTimes: function () { outTimes = []; return true; },
           // Read-only weather data-layer view, used by the 005 acceptance check.
           get weather() { return weatherCurrent; },
           get weatherState() {
@@ -1785,8 +2528,13 @@
           refreshWeather('startup');
         }
 
-        // restore the "out" state on reload
-        if (out) setOut(true);
+        // TASKS/009 — restore the previous appearance, then start both clocks.
+        if (settings.companionMode !== 'room' && out) {
+          setOut(true);
+          startEdgeStay();
+        }
+        applyCompanionMode('boot');
+        startCompanionTimers();
       }
 
       return { inject, apply };
