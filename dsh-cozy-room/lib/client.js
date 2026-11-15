@@ -90,7 +90,13 @@
       const CHAT_INPUT_SELECTORS = [
         { sel: 'textarea', kind: 'textarea' },
         { sel: '[contenteditable="true"]', kind: 'contenteditable' },
+        { sel: '[contenteditable=""]', kind: 'contenteditable' },
         { sel: '[role="textbox"]', kind: 'textbox' },
+        { sel: '[data-lexical-editor="true"]', kind: 'lexical' },
+        { sel: '.ProseMirror', kind: 'prosemirror' },
+        { sel: '.cm-content', kind: 'codemirror' },
+        { sel: '[class*="composer"] [contenteditable]', kind: 'composer' },
+        { sel: '[class*="editor"] [contenteditable]', kind: 'editor' },
       ];
       // TASKS/009 §4.2 — idle variants while she waits on the composer. Only the
       // two current clips exist; add 'look' / 'yawn' here when 边沿-看你 /
@@ -168,6 +174,7 @@
         let edgeBubbleTimer = 0;
         let fallbackWarned = false;
         let reminderTickTimer = 0;
+        let anchorTickTimer = 0;
         let reminderPlanKey = '';
         let reminderPlanMinute = -1;
         let lastRemindedHour = '';
@@ -1307,11 +1314,19 @@
               try { checkHourly(false); } catch (error) { console.warn('[cozy-room] reminder tick failed', error); }
             }, 15000);
           }
+          if (!anchorTickTimer) {
+            // Keep the card glued to the composer through zoom, scroll and relayout.
+            anchorTickTimer = setInterval(function () {
+              if (!out || !petWrap) return;
+              try { placeCardAtAnchor(); } catch (error) {}
+            }, 700);
+          }
         }
 
         function stopCompanionTimers() {
           if (companionTimer) { clearInterval(companionTimer); companionTimer = 0; }
           if (reminderTickTimer) { clearInterval(reminderTickTimer); reminderTickTimer = 0; }
+          if (anchorTickTimer) { clearInterval(anchorTickTimer); anchorTickTimer = 0; }
         }
 
         document.addEventListener('visibilitychange', function () {
@@ -1357,20 +1372,66 @@
           return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
         }
 
-        function findChatInput() {
-          const groups = CHAT_INPUT_SELECTORS;
-          for (let g = 0; g < groups.length; g += 1) {
-            const nodes = document.querySelectorAll(groups[g].sel);
-            let best = null;
-            for (let i = 0; i < nodes.length; i += 1) {
-              const rect = visibleInputBox(nodes[i]);
-              if (!rect) continue;
-              // chat input sits lowest on screen; prefer the widest on a tie
-              if (!best || rect.bottom > best.rect.bottom || (rect.bottom === best.rect.bottom && rect.width > best.rect.width)) {
-                best = { rect, kind: groups[g].kind };
-              }
+        let cachedInputEl = null;
+        let cachedInputAt = 0;
+
+        function walkRoots(root, cb) {
+          cb(root);
+          const all = root.querySelectorAll('*');
+          for (let i = 0; i < all.length; i += 1) {
+            if (all[i].shadowRoot) walkRoots(all[i].shadowRoot, cb);
+          }
+        }
+
+        function deepQuery(selector) {
+          const out = [];
+          walkRoots(document, function (root) {
+            const hits = root.querySelectorAll(selector);
+            for (let i = 0; i < hits.length; i += 1) out.push(hits[i]);
+          });
+          return out;
+        }
+
+        function pickLowestInput(nodes) {
+          let best = null;
+          for (let i = 0; i < nodes.length; i += 1) {
+            const rect = visibleInputBox(nodes[i]);
+            if (!rect) continue;
+            // The composer is the wide editable box sitting low in the window.
+            if (rect.bottom < window.innerHeight * 0.45) continue;
+            if (!best || rect.bottom > best.rect.bottom
+              || (rect.bottom === best.rect.bottom && rect.width > best.rect.width)) {
+              best = { el: nodes[i], rect };
             }
-            if (best) return best;
+          }
+          return best;
+        }
+
+        function findChatInput() {
+          // Reuse the last hit while it is still in the document and visible.
+          if (cachedInputEl && cachedInputEl.isConnected) {
+            const rect = visibleInputBox(cachedInputEl);
+            if (rect) return { el: cachedInputEl, rect, kind: 'cached' };
+          }
+          for (let g = 0; g < CHAT_INPUT_SELECTORS.length; g += 1) {
+            const group = CHAT_INPUT_SELECTORS[g];
+            let best = pickLowestInput(document.querySelectorAll(group.sel));
+            // DSH's composer may live inside a shadow root; fall back to a deep scan.
+            if (!best) best = pickLowestInput(deepQuery(group.sel));
+            if (best) {
+              best.kind = group.kind;
+              cachedInputEl = best.el;
+              cachedInputAt = Date.now();
+              return best;
+            }
+          }
+          // Last resort: any editable box near the bottom, whatever its tag/role.
+          const loose = pickLowestInput(deepQuery('[contenteditable],[role="textbox"],textarea,[data-lexical-editor]'));
+          if (loose) {
+            loose.kind = 'heuristic';
+            cachedInputEl = loose.el;
+            cachedInputAt = Date.now();
+            return loose;
           }
           return null;
         }
@@ -1854,6 +1915,14 @@
           if (out && petWrap) placeCardAtAnchor();
           postAnchor();
         });
+        window.addEventListener('scroll', function () {
+          if (out && petWrap) placeCardAtAnchor();
+        }, true);
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener('resize', function () {
+            if (out && petWrap) placeCardAtAnchor();
+          });
+        }
 
         function openLibrary() {
           panel.style.display = 'none';
