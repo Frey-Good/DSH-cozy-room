@@ -52,8 +52,8 @@
       const EDGE_CLIPS = {
         idle: { file: '边沿-待机.webm', loop: true },
         sleep: { file: '睡觉-循环.webm', loop: true },     // → 边沿-睡觉.webm
-        appear: { file: '待机呼吸休闲.webm', loop: true }, // → 边沿-出来.webm
-        leave: { file: '待机呼吸休闲.webm', loop: true },  // → 边沿-回去.webm
+        appear: { file: '边沿-待机.webm', loop: true },   // → 边沿-出来.webm
+        leave: { file: '边沿-待机.webm', loop: true },    // → 边沿-回去.webm
         remind: { file: '点击回应-元气挥手.webm', loop: false }, // → 边沿-提醒.webm
       };
       // TASKS/009 §3 — weights are data on purpose so they can be tuned without
