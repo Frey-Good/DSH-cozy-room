@@ -2516,6 +2516,7 @@
             '<small style="color:#9a9a9a">' + (done ? '已读完' : '读到 ' + book.cursor + ' / ' + book.chunks) + '</small>' +
             '<div class="dsh-phone-acts">' +
             '<button data-bk="read">' + (done ? '让她再读（总结）' : '让她读一章') + '</button>' +
+            '<button data-bk="stop">让她别看了</button>' +
             '<button data-bk="whole" class="warn">整书总结</button>' +
             '<button data-bk="delete" class="danger">删书</button></div>';
           head.addEventListener('click', function (e) {
@@ -2523,6 +2524,7 @@
             if (!b) return;
             const a = b.getAttribute('data-bk');
             if (a === 'read') readChapter(false);
+            else if (a === 'stop') { stopReadSession(); setStudyTitle('让她合上书了'); setTimeout(function () { setStudyTitle('看书'); }, 1500); }
             else if (a === 'whole') readChapter(true);
             else if (a === 'delete') deleteBook();
           });
@@ -2560,14 +2562,29 @@
           } catch (error) {}
         }
 
+        let readSessionTimer = 0;
+        function startReadSession() {
+          postRoomRead(true);
+          if (readSessionTimer) { clearTimeout(readSessionTimer); readSessionTimer = 0; }
+          // One reading session lasts 10–20 minutes; she stays in the book.
+          const ms = 10 * 60 * 1000 + Math.random() * 10 * 60 * 1000;
+          readSessionTimer = setTimeout(function () {
+            readSessionTimer = 0;
+            postRoomRead(false);
+          }, ms);
+        }
+        function stopReadSession() {
+          if (readSessionTimer) { clearTimeout(readSessionTimer); readSessionTimer = 0; }
+          postRoomRead(false);
+        }
+
         async function readChapter(whole) {
           const body = phoneEl && phoneEl.querySelector('[data-role="books-body"]');
           const book = studyState.book;
           if (!book) return;
           setStudyTitle(whole ? '她在总结整本书…' : '她在读这一章…');
-          postRoomRead(true);
+          startReadSession();
           const r = await studyPost('/books/' + encodeURIComponent(book.id) + '/read', { studyModel: studyState.studyModel });
-          setTimeout(function () { postRoomRead(false); }, 4000);
           if (!r.data.ok) {
             setStudyTitle('读失败了');
             showTip(body, '模型失败：' + (r.data.message || r.data.reason || r.status) + '（没有写入假笔记）');
