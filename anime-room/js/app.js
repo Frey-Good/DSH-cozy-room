@@ -2102,6 +2102,12 @@
       if (state.phoneOpen) state.chorePauseUntil = Date.now() + 5000;
       return;
     }
+    if (e.data.type === 'cozy-room-read') {
+      if (!state.char || !state.char.obj) return;
+      if (e.data.on && state.char.obj.startRead) state.char.obj.startRead();
+      else if (!e.data.on && state.char.obj.stopRead) state.char.obj.stopRead();
+      return;
+    }
     if (e.data.type === 'cozy-room-say') {
       if (!state.char || !state.char.obj.playExtra) return;
       // Acknowledge first so the phone never invents a reply while she ignores it.

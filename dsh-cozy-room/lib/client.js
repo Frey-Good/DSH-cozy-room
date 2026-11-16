@@ -2552,12 +2552,22 @@
           });
           body.appendChild(ask);
         }
+        function postRoomRead(on) {
+          try {
+            if (frame && frame.contentWindow) {
+              frame.contentWindow.postMessage({ type: 'cozy-room-read', on: !!on }, roomOrigin || '*');
+            }
+          } catch (error) {}
+        }
+
         async function readChapter(whole) {
           const body = phoneEl && phoneEl.querySelector('[data-role="books-body"]');
           const book = studyState.book;
           if (!book) return;
           setStudyTitle(whole ? '她在总结整本书…' : '她在读这一章…');
+          postRoomRead(true);
           const r = await studyPost('/books/' + encodeURIComponent(book.id) + '/read', { studyModel: studyState.studyModel });
+          setTimeout(function () { postRoomRead(false); }, 4000);
           if (!r.data.ok) {
             setStudyTitle('读失败了');
             showTip(body, '模型失败：' + (r.data.message || r.data.reason || r.status) + '（没有写入假笔记）');
