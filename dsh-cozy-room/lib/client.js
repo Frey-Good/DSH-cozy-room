@@ -2220,12 +2220,46 @@
           '.dsh-phone-foot{flex:none;display:flex;gap:8px;padding:8px;background:#f7f7f7;border-top:1px solid #dcdcdc}',
           '.dsh-phone-foot input{flex:1;height:34px;border-radius:6px;border:1px solid #ddd;padding:0 10px;font:13px inherit;outline:none}',
           '.dsh-phone-send{height:34px;padding:0 12px;border:0;border-radius:6px;background:#07c160;color:#fff;font:600 13px inherit;cursor:pointer}',
+          // TASKS/010 — books / videos / purse views. Same palette as existing apps.
+          '.dsh-phone-page{flex:1;min-height:0;display:flex;flex-direction:column;background:#ededed}',
+          '.dsh-phone-page.hidden{display:none}',
+          '.dsh-phone-pagebar{flex:none;display:flex;align-items:center;gap:6px;padding:8px 10px;background:#f7f7f7;border-bottom:1px solid #dcdcdc}',
+          '.dsh-phone-pagebar input{flex:1;min-width:0;height:30px;border:1px solid #ddd;border-radius:6px;padding:0 8px;font:12px inherit;outline:none}',
+          '.dsh-phone-pagebar button{height:30px;padding:0 9px;border:0;border-radius:6px;background:#07c160;color:#fff;font:600 12px inherit;cursor:pointer;white-space:nowrap}',
+          '.dsh-phone-pagebar button.ghost{background:#fff;color:#57606a;border:1px solid #ddd}',
+          '.dsh-phone-scroll{flex:1;min-height:0;overflow-y:auto;padding:10px 12px 16px}',
+          '.dsh-phone-tip{color:#8a93a3;font-size:12px;text-align:center;padding:10px 4px}',
+          '.dsh-phone-card{background:#fff;border-radius:10px;padding:11px 12px;margin-bottom:9px;box-shadow:0 1px 3px rgba(0,0,0,.05)}',
+          '.dsh-phone-rowline{display:flex;align-items:center;gap:9px}',
+          '.dsh-phone-cover{width:42px;height:56px;flex:none;border-radius:5px;display:grid;place-items:center;color:#fff;font-size:11px;text-align:center;line-height:1.2;padding:3px;word-break:break-all}',
+          '.dsh-phone-grow{flex:1;min-width:0}',
+          '.dsh-phone-grow b{display:block;font-size:13px;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+          '.dsh-phone-grow small{color:#9a9a9a;font-size:11px}',
+          '.dsh-phone-bar{height:5px;border-radius:3px;background:#eee;margin-top:7px;overflow:hidden}',
+          '.dsh-phone-bar i{display:block;height:100%;background:#07c160}',
+          '.dsh-phone-acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}',
+          '.dsh-phone-acts button{padding:5px 9px;border:1px solid #d8e5dc;background:#f4fbf6;color:#2b7a4b;border-radius:6px;font:12px inherit;cursor:pointer}',
+          '.dsh-phone-acts button.warn{border-color:#f0d7a8;background:#fff8e9;color:#9a6b16}',
+          '.dsh-phone-acts button.danger{border-color:#f3c9c9;background:#fff4f4;color:#b23b3b}',
+          '.dsh-phone-note{background:#fafafa;border-left:3px solid #9fc6ff;border-radius:5px;padding:8px 10px;margin:7px 0;font-size:12px;color:#333}',
+          '.dsh-phone-note p{margin:3px 0;word-break:break-word}',
+          '.dsh-phone-note .k{color:#8a93a3}',
+          '.dsh-phone-day{color:#9a9a9a;font-size:11px;margin:12px 2px 6px}',
+          '.dsh-phone-link{color:#576b95;font-size:12px;word-break:break-all}',
+          '.dsh-phone-bal{text-align:center;padding:14px 0 6px;color:#333}',
+          '.dsh-phone-bal b{display:block;font-size:32px;color:#d4a017}',
+          '.dsh-phone-bal span{color:#8a93a3;font-size:12px}',
+          '.dsh-phone-amt{display:flex;align-items:center;gap:6px;margin:8px 0}',
+          '.dsh-phone-amt input{width:64px;height:30px;border:1px solid #ddd;border-radius:6px;padding:0 8px;font:13px inherit}',
         ].join('');
         document.head.appendChild(phoneStyle);
 
         let phoneEl = null;
         let phoneView = 'home';
         let phoneBadge = null;
+        // TASKS/010 state
+        let phoneBookFileInput = null;
+        const studyState = { books: [], book: null, video: null, videos: [], purse: { balance: 0, entries: [] }, studyModel: 'zhipu-flash' };
 
         let typingTimer = 0;
 
@@ -2359,12 +2393,369 @@
           renderAchievements();
         }
 
+        // -------------------------------------------------- TASKS/010 study UI
+        async function studyApi(path, options) {
+          try {
+            const opts = Object.assign({ cache: 'no-store' }, options || {});
+            const res = await fetch(BASE + path, opts);
+            const data = await res.json();
+            return { status: res.status, data: data };
+          } catch (error) {
+            return { status: 0, data: { ok: false, message: '连不上房间服务：' + (error && error.message) } };
+          }
+        }
+        function studyPost(path, body) {
+          return studyApi(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+        }
+        function setStudyTitle(text) { setPhoneTitle(text); }
+        function showStudyPage(name) {
+          phoneView = name;
+          if (!phoneEl) return;
+          phoneEl.querySelector('.dsh-phone-home').classList.add('hidden');
+          phoneEl.querySelector('.dsh-phone-chat').classList.add('hidden');
+          phoneEl.querySelector('.dsh-phone-ach').classList.add('hidden');
+          phoneEl.querySelectorAll('[data-page]').forEach(function (p) { p.classList.toggle('hidden', p.getAttribute('data-page') !== name); });
+          phoneEl.querySelector('.dsh-phone-back').classList.add('show');
+        }
+        function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+        function coverColor(seed) {
+          const palette = ['#7a9e7e', '#5b8dd6', '#c98b5e', '#9b7fc4', '#d1697a', '#4a9d9d'];
+          let h = 0;
+          for (let i = 0; i < String(seed).length; i += 1) h = (h * 31 + String(seed).charCodeAt(i)) >>> 0;
+          return palette[h % palette.length];
+        }
+        function dayLabel(ts) {
+          const d = new Date(ts);
+          const now = new Date();
+          const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+          if (ts >= startOfToday) return '今天';
+          if (ts >= startOfToday - 86400000) return '昨天';
+          return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+        }
+        function showTip(body, text) {
+          if (!body) return;
+          const tip = document.createElement('div');
+          tip.className = 'dsh-phone-tip';
+          tip.textContent = text;
+          body.appendChild(tip);
+        }
+        function clearBody(body) { if (body) body.innerHTML = ''; }
+
+        // ---- give money: shared by book notes and video notes
+        function giveMoneyUI(host, refType, refId, refTitle) {
+          if (!host) return;
+          const box = document.createElement('div');
+          box.className = 'dsh-phone-amt';
+          box.innerHTML = '<span style="font-size:12px;color:#8a93a3">给零花钱</span>' +
+            '<input type="number" min="1" step="1" value="5" aria-label="金额">' +
+            '<input type="text" placeholder="原因（可不填）" style="flex:1;min-width:0;height:30px;border:1px solid #ddd;border-radius:6px;padding:0 8px;font:12px inherit" maxlength="60">' +
+            '<button class="dsh-phone-give" style="height:30px;padding:0 10px;border:0;border-radius:6px;background:#d4a017;color:#fff;font:600 12px inherit;cursor:pointer">给</button>';
+          host.appendChild(box);
+          box.querySelector('.dsh-phone-give').addEventListener('click', async function () {
+            const amount = Number(box.querySelector('input[type=number]').value);
+            const reason = box.querySelector('input[type=text]').value.trim();
+            const btn = box.querySelector('.dsh-phone-give');
+            btn.disabled = true; btn.textContent = '…';
+            const r = await studyPost('/purse/give', { amount: amount, reason: reason, refType: refType, refId: refId, refTitle: refTitle });
+            btn.disabled = false; btn.textContent = '给';
+            if (!r.data.ok) { setStudyTitle('给零花钱失败'); setTimeout(function () { setStudyTitle(phoneView === 'books' || phoneView === 'book' ? '看书' : '她'); }, 1800); return; }
+            studyState.purse = { balance: r.data.balance, entries: r.data.entries };
+            box.innerHTML = '<span style="color:#2b7a4b;font-size:12px">✓ 已给 ' + esc(amount) + '，余额 ' + esc(r.data.balance) + '</span>';
+          });
+        }
+
+        // ---- books: shelf -> book detail -> read / whole summary
+        async function loadBooks() {
+          const body = phoneEl && phoneEl.querySelector('[data-role="books-body"]');
+          clearBody(body); showTip(body, '加载书架…');
+          const r = await studyApi('/books');
+          if (!r.data.ok) { showTip(body, '书架加载失败：' + (r.data.message || r.status)); return; }
+          studyState.books = r.data.books || [];
+          renderShelf();
+        }
+        function renderShelf() {
+          const body = phoneEl && phoneEl.querySelector('[data-role="books-body"]');
+          if (!body) return;
+          phoneEl.querySelector('[data-role="books-title"]').innerHTML = '<b>书架</b>';
+          body.innerHTML = '';
+          if (!studyState.books.length) {
+            showTip(body, '书架还是空的。点右上「＋上传」放一本 txt / md / epub 进来。');
+            return;
+          }
+          studyState.books.forEach(function (b) {
+            const pct = b.chunks ? Math.round((b.cursor / b.chunks) * 100) : 0;
+            const card = document.createElement('div');
+            card.className = 'dsh-phone-card';
+            card.innerHTML = '<div class="dsh-phone-rowline">' +
+              '<div class="dsh-phone-cover" style="background:' + coverColor(b.id) + '">' + esc(b.title.slice(0, 8)) + '</div>' +
+              '<div class="dsh-phone-grow"><b>' + esc(b.title) + '</b><small>' + esc(b.format.toUpperCase()) + ' · ' + b.totalChars + ' 字 · ' + b.chunks + ' 块 · 读到 ' + b.cursor + '/' + b.chunks + '</small>' +
+              '<div class="dsh-phone-bar"><i style="width:' + pct + '%"></i></div></div></div>';
+            card.addEventListener('click', function () { openBook(b.id); });
+            body.appendChild(card);
+          });
+        }
+        async function openBook(id) {
+          const r = await studyApi('/books/' + encodeURIComponent(id) + '/notes');
+          if (!r.data.ok) { setStudyTitle('打开失败'); return; }
+          const book = studyState.books.find(function (b) { return b.id === id; }) || { id: id, title: id, cursor: r.data.cursor, chunks: r.data.chunks };
+          book.cursor = r.data.cursor; book.chunks = r.data.chunks;
+          studyState.book = book;
+          renderBook();
+        }
+        function renderBook() {
+          const body = phoneEl && phoneEl.querySelector('[data-role="books-body"]');
+          const book = studyState.book;
+          if (!body || !book) return;
+          showStudyPage('books');
+          phoneEl.querySelector('[data-role="books-title"]').innerHTML = '<b>' + esc(book.title.slice(0, 10)) + '</b>';
+          body.innerHTML = '';
+          const head = document.createElement('div');
+          head.className = 'dsh-phone-card';
+          const done = book.cursor >= book.chunks;
+          head.innerHTML = '<b>' + esc(book.title) + '</b><div class="dsh-phone-bar"><i style="width:' + (book.chunks ? Math.round(book.cursor / book.chunks * 100) : 0) + '%"></i></div>' +
+            '<small style="color:#9a9a9a">' + (done ? '已读完' : '读到 ' + book.cursor + ' / ' + book.chunks) + '</small>' +
+            '<div class="dsh-phone-acts">' +
+            '<button data-bk="read">' + (done ? '让她再读（总结）' : '让她读一章') + '</button>' +
+            '<button data-bk="whole" class="warn">整书总结</button>' +
+            '<button data-bk="delete" class="danger">删书</button></div>';
+          head.addEventListener('click', function (e) {
+            const b = e.target.closest('[data-bk]');
+            if (!b) return;
+            const a = b.getAttribute('data-bk');
+            if (a === 'read') readChapter(false);
+            else if (a === 'whole') readChapter(true);
+            else if (a === 'delete') deleteBook();
+          });
+          body.appendChild(head);
+          const notes = book.notes || [];
+          if (!notes.length) showTip(body, '还没有笔记。点「让她读一章」。');
+          notes.slice().reverse().forEach(function (n) {
+            const div = document.createElement('div');
+            div.className = 'dsh-phone-note';
+            div.innerHTML = '<p><span class="k">' + (n.chunk === -1 ? '整书总结' : '第 ' + (n.chunk + 1) + ' 块') + ' · ' + esc(n.model || '') + '</span></p>' +
+              '<p><span class="k">讲了：</span>' + esc(n.summary) + '</p>' +
+              '<p><span class="k">摘抄：</span>' + esc(n.quote) + '</p>' +
+              '<p><span class="k">想法：</span>' + esc(n.thought) + '</p>';
+            giveMoneyUI(div, 'book', book.id, book.title);
+            body.appendChild(div);
+          });
+          const ask = document.createElement('div');
+          ask.className = 'dsh-phone-card';
+          ask.innerHTML = '<small style="color:#8a93a3">想让她看新书？</small><div class="dsh-phone-acts"><button data-bk="ask">复制请求到聊天</button></div>';
+          ask.addEventListener('click', function (e) {
+            if (!e.target.closest('[data-bk="ask"]')) return;
+            const line = '帮我找一本《' + book.title + '》这类书，我想让她读一读。';
+            try { navigator.clipboard && navigator.clipboard.writeText(line); } catch (error) {}
+            addPhoneMessage(line, 'me');
+            setStudyTitle('请求已复制到聊天');
+            setTimeout(function () { setStudyTitle('看书'); }, 1500);
+          });
+          body.appendChild(ask);
+        }
+        async function readChapter(whole) {
+          const body = phoneEl && phoneEl.querySelector('[data-role="books-body"]');
+          const book = studyState.book;
+          if (!book) return;
+          setStudyTitle(whole ? '她在总结整本书…' : '她在读这一章…');
+          const r = await studyPost('/books/' + encodeURIComponent(book.id) + '/read', { studyModel: studyState.studyModel });
+          if (!r.data.ok) {
+            setStudyTitle('读失败了');
+            showTip(body, '模型失败：' + (r.data.message || r.data.reason || r.status) + '（没有写入假笔记）');
+            setTimeout(function () { setStudyTitle('看书'); }, 2600);
+            return;
+          }
+          setStudyTitle('读好了');
+          book.cursor = r.data.cursor;
+          book.chunks = r.data.chunks;
+          book.notes = book.notes || [];
+          book.notes.push(r.data.note);
+          renderBook();
+          setTimeout(function () { setStudyTitle('看书'); }, 1500);
+        }
+        async function deleteBook() {
+          const book = studyState.book;
+          if (!book) return;
+          if (!window.confirm('确定删掉《' + book.title + '》和它的所有笔记吗？')) return;
+          await studyApi('/books/' + encodeURIComponent(book.id), { method: 'DELETE' });
+          studyState.book = null;
+          showBookShelf();
+        }
+        function pickBookFile() { if (phoneBookFileInput) phoneBookFileInput.click(); }
+        async function uploadBook(file) {
+          setStudyTitle('正在上传…');
+          const body = phoneEl && phoneEl.querySelector('[data-role="books-body"]');
+          const dataBase64 = await new Promise(function (resolve, reject) {
+            const reader = new FileReader();
+            reader.onload = function () { resolve(String(reader.result || '').split(',')[1] || ''); };
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+          const r = await studyPost('/books/upload', { name: file.name, dataBase64: dataBase64 });
+          if (!r.data.ok) {
+            setStudyTitle('上传失败');
+            showTip(body, '上传失败：' + (r.data.message || r.status));
+            setTimeout(function () { setStudyTitle('看书'); }, 2200);
+            return;
+          }
+          setStudyTitle('上架成功');
+          studyState.book = r.data.book;
+          studyState.books = studyState.books.concat([r.data.book]);
+          renderBook();
+          setTimeout(function () { setStudyTitle('看书'); }, 1500);
+        }
+        function showBookShelf() {
+          studyState.book = null;
+          showStudyPage('books');
+          setStudyTitle('看书');
+          loadBooks();
+        }
+        function showBooks() { showBookShelf(); }
+
+        // ---- videos
+        async function loadVideos() {
+          showStudyPage('videos');
+          setStudyTitle('视频');
+          const body = phoneEl && phoneEl.querySelector('[data-role="videos-body"]');
+          clearBody(body); showTip(body, '加载中…');
+          const r = await studyApi('/videos');
+          if (!r.data.ok) { showTip(body, '加载失败：' + (r.data.message || r.status)); return; }
+          studyState.videos = r.data.videos || [];
+          renderVideos();
+        }
+        function renderVideos() {
+          const body = phoneEl && phoneEl.querySelector('[data-role="videos-body"]');
+          if (!body) return;
+          body.innerHTML = '';
+          if (!studyState.videos.length) {
+            showTip(body, '还没有看过的视频。点右上「＋补录」粘一条 B 站链接。');
+            return;
+          }
+          let lastDay = '';
+          studyState.videos.forEach(function (v) {
+            const day = dayLabel(v.watchedAt || Date.now());
+            if (day !== lastDay) {
+              const d = document.createElement('div');
+              d.className = 'dsh-phone-day';
+              d.textContent = day;
+              body.appendChild(d);
+              lastDay = day;
+            }
+            const card = document.createElement('div');
+            card.className = 'dsh-phone-card';
+            const summary = v.notes && v.notes.thought ? v.notes.thought : (v.notes && v.notes.points ? v.notes.points[0] : '（还没有心得）');
+            card.innerHTML = '<b>' + esc(v.title || v.id) + '</b><small style="color:#9a9a9a">' + esc(v.up || 'UP 未知') + ' · ' + fmtPhoneTime(v.watchedAt || Date.now()) + '</small>' +
+              '<p style="font-size:12px;color:#444;margin:6px 0 0">' + esc(String(summary).slice(0, 60)) + '</p>' +
+              (v.notes ? '<p style="font-size:11px;color:#9a9a9a;margin:4px 0 0">已写心得 · ' + (v.notes.hasTranscript ? '有字幕' : '没字幕，只能看简介') + '</p>' : '');
+            card.addEventListener('click', function () { openVideo(v.id); });
+            body.appendChild(card);
+          });
+        }
+        async function openVideo(id) {
+          const v = studyState.videos.find(function (x) { return x.id === id; });
+          if (!v) return;
+          studyState.video = v;
+          renderVideo();
+        }
+        function renderVideo() {
+          const body = phoneEl && phoneEl.querySelector('[data-role="videos-body"]');
+          const v = studyState.video;
+          if (!body || !v) return;
+          body.innerHTML = '';
+          const card = document.createElement('div');
+          card.className = 'dsh-phone-card';
+          let html = '<b>' + esc(v.title || v.id) + '</b><small style="color:#9a9a9a">' + esc(v.up || 'UP 未知') + ' · ' + dayLabel(v.watchedAt || Date.now()) + '</small>' +
+            '<p><a class="dsh-phone-link" href="' + esc(v.url) + '" target="_blank" rel="noreferrer">' + esc(v.url) + '</a></p>';
+          if (v.notes) {
+            html += '<p style="font-size:11px;color:#9a9a9a">' + (v.notes.hasTranscript ? '有字幕' : '没字幕，只能看简介') + '</p>';
+            (v.notes.points || []).forEach(function (p, i) { html += '<p style="font-size:12px;margin:4px 0">' + (i + 1) + '. ' + esc(p) + '</p>'; });
+            html += '<p style="font-size:12px;color:#444;margin-top:8px">' + esc(v.notes.thought) + '</p>';
+          } else {
+            html += '<div class="dsh-phone-acts"><button data-vd="notes">让她写心得</button></div>';
+          }
+          card.innerHTML = html;
+          card.addEventListener('click', function (e) {
+            if (e.target.closest('[data-vd="notes"]')) genVideoNotes();
+          });
+          body.appendChild(card);
+          if (v.notes) {
+            const m = document.createElement('div');
+            m.className = 'dsh-phone-card';
+            giveMoneyUI(m, 'video', v.id, v.title);
+            body.appendChild(m);
+          }
+          const back = document.createElement('div');
+          back.className = 'dsh-phone-acts';
+          back.innerHTML = '<button class="ghost" data-vd="back">‹ 返回列表</button>';
+          back.addEventListener('click', function () { studyState.video = null; renderVideos(); });
+          body.appendChild(back);
+        }
+        async function genVideoNotes() {
+          const v = studyState.video;
+          if (!v) return;
+          setStudyTitle('她在看这条视频…');
+          const r = await studyPost('/videos/' + encodeURIComponent(v.id) + '/notes', { studyModel: studyState.studyModel });
+          if (!r.data.ok) {
+            setStudyTitle('写心得失败');
+            showTip(phoneEl && phoneEl.querySelector('[data-role="videos-body"]'), '失败：' + (r.data.message || r.status) + '（没写假心得）');
+            setTimeout(function () { setStudyTitle('视频'); }, 2400);
+            return;
+          }
+          v.notes = r.data.notes;
+          setStudyTitle('写好了');
+          renderVideo();
+          setTimeout(function () { setStudyTitle('视频'); }, 1400);
+        }
+        function manualVideo() {
+          const url = window.prompt('粘贴 B 站视频链接（含 BV 号）：');
+          if (!url) return;
+          const title = window.prompt('标题（可不填，直接确定用 BV 号）：') || '';
+          const up = window.prompt('UP 主（可不填）：') || '';
+          studyPost('/videos/add', { url: url, title: title, up: up }).then(function (r) {
+            if (!r.data.ok) { setStudyTitle('补录失败'); setTimeout(function () { setStudyTitle('视频'); }, 1800); return; }
+            loadVideos();
+          });
+        }
+        function showVideos() { loadVideos(); }
+
+        // ---- purse
+        async function loadPurse() {
+          showStudyPage('purse');
+          setStudyTitle('零花钱');
+          const body = phoneEl && phoneEl.querySelector('[data-role="purse-body"]');
+          clearBody(body); showTip(body, '加载中…');
+          const r = await studyApi('/purse');
+          if (!r.data.ok) { showTip(body, '加载失败'); return; }
+          studyState.purse = { balance: r.data.balance, entries: r.data.entries || [] };
+          renderPurse();
+        }
+        function renderPurse() {
+          const body = phoneEl && phoneEl.querySelector('[data-role="purse-body"]');
+          if (!body) return;
+          body.innerHTML = '';
+          const bal = document.createElement('div');
+          bal.className = 'dsh-phone-card dsh-phone-bal';
+          bal.innerHTML = '<b>' + esc(studyState.purse.balance) + '</b><span>余额（她攒下的）</span>';
+          body.appendChild(bal);
+          const entries = studyState.purse.entries || [];
+          if (!entries.length) { showTip(body, '还没有给过零花钱。在书或视频的笔记下面可以给她。'); return; }
+          entries.slice().reverse().forEach(function (e) {
+            const row = document.createElement('div');
+            row.className = 'dsh-phone-card';
+            row.innerHTML = '<div class="dsh-phone-rowline"><b style="color:#d4a017">+' + esc(e.amount) + '</b>' +
+              '<span class="dsh-phone-grow"><small>' + esc(e.refTitle || e.refType || '') + '</small>' +
+              '<small style="display:block;color:#9a9a9a">' + new Date(e.ts).toLocaleString('zh-CN') + (e.reason ? ' · ' + esc(e.reason) : '') + '</small></span></div>';
+            body.appendChild(row);
+          });
+        }
+        function showPurse() { loadPurse(); }
+
         function phoneHome() {
           phoneView = 'home';
           if (!phoneEl) return;
           phoneEl.querySelector('.dsh-phone-home').classList.remove('hidden');
           phoneEl.querySelector('.dsh-phone-chat').classList.add('hidden');
           phoneEl.querySelector('.dsh-phone-ach').classList.add('hidden');
+          phoneEl.querySelectorAll('[data-page]').forEach(function (p) { p.classList.add('hidden'); });
           setPhoneTitle('她');
           phoneEl.querySelector('.dsh-phone-back').classList.remove('show');
           phoneEl.querySelector('.dsh-phone-clock').textContent = fmtPhoneTime(Date.now());
@@ -2401,12 +2792,25 @@
             '<button class="dsh-phone-app" data-app="chat"><span class="ic">💬</span><span class="nm">聊天</span><b class="dsh-phone-dot" data-dot></b></button>' +
             '<button class="dsh-phone-app" data-app="ach"><span class="ic">🏆</span><span class="nm">成就</span></button>' +
             '<button class="dsh-phone-app off"><span class="ic">🖼</span><span class="nm">相册</span></button>' +
-            '<button class="dsh-phone-app off"><span class="ic">🌱</span><span class="nm">菜地</span></button>' +
-            '<button class="dsh-phone-app off"><span class="ic">✈️</span><span class="nm">旅行</span></button>' +
+            '<button class="dsh-phone-app" data-app="books"><span class="ic">📖</span><span class="nm">看书</span></button>' +
+            '<button class="dsh-phone-app" data-app="videos"><span class="ic">📺</span><span class="nm">视频</span></button>' +
+            '<button class="dsh-phone-app" data-app="purse"><span class="ic">💰</span><span class="nm">零花钱</span></button>' +
             '</div>' +
             '<div class="dsh-phone-hint">更多 App 还在路上</div>' +
             '</div>' +
             '<div class="dsh-phone-ach hidden"><div class="dsh-phone-ach-list"></div></div>' +
+            '<div class="dsh-phone-page hidden" data-page="books">' +
+            '<div class="dsh-phone-pagebar"><button class="ghost" data-act="books-home">‹ 书架</button><span class="dsh-phone-grow" data-role="books-title"><b>书架</b></span><button data-act="books-upload">＋上传</button></div>' +
+            '<div class="dsh-phone-scroll" data-role="books-body"></div>' +
+            '</div>' +
+            '<div class="dsh-phone-page hidden" data-page="videos">' +
+            '<div class="dsh-phone-pagebar"><button class="ghost" data-act="videos-refresh">↻ 刷新</button><span class="dsh-phone-grow" data-role="videos-title"><b>看过的视频</b></span><button data-act="videos-add">＋补录</button></div>' +
+            '<div class="dsh-phone-scroll" data-role="videos-body"></div>' +
+            '</div>' +
+            '<div class="dsh-phone-page hidden" data-page="purse">' +
+            '<div class="dsh-phone-pagebar"><span class="dsh-phone-grow" data-role="purse-title"><b>零花钱</b></span><button class="ghost" data-act="purse-refresh">↻</button></div>' +
+            '<div class="dsh-phone-scroll" data-role="purse-body"></div>' +
+            '</div>' +
             '<div class="dsh-phone-chat hidden">' +
             '<div class="dsh-phone-list"></div>' +
             '<div class="dsh-phone-foot">' +
@@ -2419,10 +2823,38 @@
           phoneEl.querySelector('.dsh-phone-back').addEventListener('click', phoneHome);
           phoneEl.querySelector('[data-app="chat"]').addEventListener('click', phoneChat);
           phoneEl.querySelector('[data-app="ach"]').addEventListener('click', showAchievements);
+          phoneEl.querySelector('[data-app="books"]').addEventListener('click', showBooks);
+          phoneEl.querySelector('[data-app="videos"]').addEventListener('click', showVideos);
+          phoneEl.querySelector('[data-app="purse"]').addEventListener('click', showPurse);
           phoneEl.querySelector('.dsh-phone-send').addEventListener('click', sendPhone);
           phoneEl.querySelector('.dsh-phone-foot input').addEventListener('keydown', function (e) {
             if (e.key === 'Enter') { e.preventDefault(); sendPhone(); }
           });
+          // TASKS/010 — page-level delegated actions.
+          phoneEl.querySelectorAll('[data-page]').forEach(function (page) {
+            page.addEventListener('click', function (e) {
+              const b = e.target.closest('[data-act]');
+              if (!b) return;
+              const act = b.getAttribute('data-act');
+              if (act === 'books-home') showBookShelf();
+              else if (act === 'books-upload') pickBookFile();
+              else if (act === 'videos-refresh') loadVideos();
+              else if (act === 'videos-add') manualVideo();
+              else if (act === 'purse-refresh') loadPurse();
+            });
+          });
+          // hidden file input for book upload (txt / md / epub)
+          const fileInput = document.createElement('input');
+          fileInput.type = 'file';
+          fileInput.accept = '.txt,.md,.epub';
+          fileInput.style.display = 'none';
+          fileInput.addEventListener('change', function () {
+            const f = fileInput.files && fileInput.files[0];
+            if (f) uploadBook(f);
+            fileInput.value = '';
+          });
+          document.body.appendChild(fileInput);
+          phoneBookFileInput = fileInput;
           document.addEventListener('visibilitychange', postPhoneState);
           renderPhone();
         }
@@ -2601,6 +3033,21 @@
               card: { left: c.left, top: c.top, right: c.right, bottom: c.bottom, width: c.width, height: c.height },
             };
           },
+          // TASKS/010 — read-only study state + navigation hooks for acceptance.
+          get study() {
+            return {
+              view: phoneView,
+              studyModel: studyState.studyModel,
+              books: studyState.books.map(function (b) { return { id: b.id, title: b.title, format: b.format, cursor: b.cursor, chunks: b.chunks, notes: (b.notes || []).length }; }),
+              book: studyState.book ? { id: studyState.book.id, title: studyState.book.title, cursor: studyState.book.cursor, chunks: studyState.book.chunks } : null,
+              videos: studyState.videos.map(function (v) { return { id: v.id, title: v.title, hasNotes: !!v.notes, hasTranscript: v.notes ? v.notes.hasTranscript : v.hasTranscript }; }),
+              purse: { balance: studyState.purse.balance, entries: (studyState.purse.entries || []).length },
+              desktopApps: phoneEl ? Array.prototype.map.call(phoneEl.querySelectorAll('.dsh-phone-app'), function (b) { return b.querySelector('.nm') ? b.querySelector('.nm').textContent : ''; }) : [],
+            };
+          },
+          openBooks: function () { openPhone(); showBooks(); },
+          openVideos: function () { openPhone(); showVideos(); },
+          openPurse: function () { openPhone(); showPurse(); },
         };
 
         // If weather was already enabled in a previous session, fetch once now.

@@ -2,6 +2,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { computeBirth, fallbackSeed, seedPrompt } from './identity.js';
 
@@ -40,6 +42,13 @@ const IDENTITY_FILE = path.join(DATA_DIR, 'identity.json');
 const MEMORY_FILE = path.join(DATA_DIR, 'memory.jsonl');
 const SELF_FILE = path.join(DATA_DIR, 'self.md');
 const USER_FILE = path.join(DATA_DIR, 'user.md');
+// TASKS/010 — study / video / purse live under the same data dir.
+const BOOKS_DIR = path.join(DATA_DIR, 'books');
+const BOOKS_INDEX = path.join(BOOKS_DIR, 'index.json');
+const VIDEOS_FILE = path.join(DATA_DIR, 'videos.json');
+const PURSE_FILE = path.join(DATA_DIR, 'purse.json');
+const CHUNK_SIZE = 3000;
+const STUDY_TIMEOUT_MS = 60000;
 
 function readMemories() {
   try {
@@ -357,6 +366,323 @@ function resolveRoot() {
   return path.resolve(candidates.find(here) || candidates[0]);
 }
 
+// ---------------------------------------------------------------- TASKS/010 ---
+// Study / video / purse. Pure file + model helpers; all network routes live in
+// apply(ctx) below. Every model failure is returned to the caller — never
+// replaced with a fabricated note.
+function readJsonFile(file, fallback) {
+  try { const v = JSON.parse(fs.readFileSync(file, 'utf8')); return v == null ? fallback : v; }
+  catch { return fallback; }
+}
+function writeJsonFile(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value, null, 2), 'utf8');
+}
+function newId(prefix) {
+  return prefix + '_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+}
+function readBooks() { const v = readJsonFile(BOOKS_INDEX, []); return Array.isArray(v) ? v : []; }
+function writeBooks(v) { writeJsonFile(BOOKS_INDEX, v); }
+function bookTextFile(id) { return path.join(BOOKS_DIR, String(id).replace(/[^A-Za-z0-9_-]/g, '') + '.txt'); }
+function readVideos() { const v = readJsonFile(VIDEOS_FILE, []); return Array.isArray(v) ? v : []; }
+function writeVideos(v) { writeJsonFile(VIDEOS_FILE, v); }
+function readPurse() {
+  const v = readJsonFile(PURSE_FILE, null);
+  if (!v || typeof v !== 'object') return { balance: 0, entries: [] };
+  return { balance: Number(v.balance) || 0, entries: Array.isArray(v.entries) ? v.entries : [] };
+}
+function writePurse(v) { writeJsonFile(PURSE_FILE, v); }
+
+function decodeText(buf) {
+  let b = buf;
+  if (b.length >= 3 && b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) b = b.subarray(3);
+  try { return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(b) }; }
+  catch {}
+  try { return { ok: true, text: new TextDecoder('gbk').decode(b) }; }
+  catch {}
+  return { ok: false, reason: 'bad-encoding' };
+}
+function htmlToText(html) {
+  return String(html)
+    .replace(/<\s*(script|style)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|h[1-6]|li|blockquote)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (all, d) => { try { return String.fromCharCode(Number(d)); } catch { return ''; } })
+    .replace(/\n{3,}/g, '\n\n').trim();
+}
+// Minimal ZIP reader for epub — central directory + stored/deflate, no external
+// dependency (fflate is not installed in the DSH runtime).
+function readZip(buf) {
+  let eocd = -1;
+  const floor = Math.max(0, buf.length - 65558);
+  for (let i = buf.length - 22; i >= floor; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('not-a-zip');
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  const files = [];
+  for (let n = 0; n < count; n += 1) {
+    if (off + 46 > buf.length || buf.readUInt32LE(off) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(off + 10);
+    const compSize = buf.readUInt32LE(off + 20);
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commentLen = buf.readUInt16LE(off + 32);
+    const localOff = buf.readUInt32LE(off + 42);
+    const name = buf.toString('utf8', off + 46, off + 46 + nameLen);
+    files.push({ name, method, compSize, localOff });
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return {
+    files,
+    read(file) {
+      const p = file.localOff;
+      if (buf.readUInt32LE(p) !== 0x04034b50) throw new Error('bad-local-header');
+      const nameLen = buf.readUInt16LE(p + 26);
+      const extraLen = buf.readUInt16LE(p + 28);
+      const start = p + 30 + nameLen + extraLen;
+      const raw = buf.subarray(start, start + file.compSize);
+      if (file.method === 0) return raw;
+      if (file.method === 8) return zlib.inflateRawSync(raw);
+      throw new Error('unsupported-compression:' + file.method);
+    },
+  };
+}
+function extractPlainText(name, buf) {
+  const ext = path.extname(String(name || '')).toLowerCase().slice(1);
+  if (ext === 'epub') {
+    const zip = readZip(buf);
+    const pick = (re) => zip.files.filter((f) => re.test(f.name)).sort((a, b) => a.name.localeCompare(b.name));
+    let text = '';
+    const candidates = pick(/\.(xhtml|html|htm)$/i).filter((f) => !/(nav|toc|cover)/i.test(f.name));
+    const use = candidates.length ? candidates : pick(/\.html?$/i);
+    for (const f of use) { try { text += '\n\n' + htmlToText(zip.read(f).toString('utf8')); } catch {} }
+    return { ok: !!text.trim(), text: text.trim(), format: 'epub' };
+  }
+  const decoded = decodeText(buf);
+  if (!decoded.ok) return { ok: false, reason: 'bad-encoding' };
+  let text = decoded.text;
+  if (ext === 'md') {
+    text = text
+      .replace(/```[\s\S]*?```/g, (m) => m.replace(/```[^\n]*\n?/g, '').replace(/```/g, ''))
+      .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/(\*\*|__|~~|`)/g, '')
+      .replace(/^\s*>\s?/gm, '');
+  }
+  return { ok: !!text.trim(), text: text.trim(), format: ext === 'md' ? 'md' : 'txt' };
+}
+function splitChunks(text, size) {
+  const normalized = String(text || '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return [];
+  const paragraphs = normalized.split(/\n\s*\n+/).map((p) => p.trim()).filter(Boolean);
+  const chapterRe = /^(第[一二三四五六七八九十百千万零〇\d]+[章节回篇部集卷]|Chapter\s+\d+|[零〇一二三四五六七八九十\d]+[、.])/i;
+  const chunks = [];
+  let cur = '';
+  const flush = () => { const t = cur.trim(); if (t) chunks.push(t); cur = ''; };
+  for (const p of paragraphs) {
+    const piece = p.replace(/\n+/g, '\n');
+    if (cur && chapterRe.test(piece) && cur.length >= size * 0.4) flush();
+    if (cur.length + piece.length + 2 > size && cur.length >= size * 0.5) flush();
+    if (piece.length > size * 1.6) {
+      let rest = piece;
+      while (rest.length > size) {
+        let cut = rest.lastIndexOf('。', size);
+        if (cut < size * 0.5) cut = rest.lastIndexOf('\n', size);
+        if (cut < size * 0.5) cut = size;
+        chunks.push(rest.slice(0, cut + 1).trim());
+        rest = rest.slice(cut + 1);
+      }
+      if (rest.trim()) { if (cur) flush(); cur = rest; }
+      continue;
+    }
+    cur += (cur ? '\n\n' : '') + piece;
+    if (cur.length >= size) flush();
+  }
+  flush();
+  return chunks.length ? chunks : [normalized.slice(0, size)];
+}
+
+function studyModelCandidates(ctx, studyModel) {
+  if (studyModel === 'current') {
+    const sel = ctx.agentDefaultModel && ctx.agentDefaultModel.currentSelection ? ctx.agentDefaultModel.currentSelection() : null;
+    if (!sel || !sel.provider || !sel.model) return [];
+    return [{ provider: sel.provider, model: sel.model }];
+  }
+  // Free Zhipu tiers throttle 4.7-flash first; fall back to the lighter flash.
+  return [
+    { provider: 'zhipu', model: 'glm-4.7-flash' },
+    { provider: 'zhipu', model: 'glm-4-flash-250414' },
+  ];
+}
+async function studyGenerate(ctx, options) {
+  const llm = ctx.llm;
+  if (!llm || typeof llm.stream !== 'function') return { ok: false, reason: 'llm-missing', message: '模型服务不可用' };
+  const candidates = studyModelCandidates(ctx, options.studyModel);
+  if (!candidates.length) return { ok: false, reason: 'model-missing', message: '没有可用的模型（studyModel=current 但聊天模型未选）' };
+  let lastError = null;
+  for (const cfg of candidates) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), options.timeoutMs || STUDY_TIMEOUT_MS);
+    const out = [];
+    try {
+      for await (const chunk of llm.stream({
+        provider: cfg.provider,
+        model: cfg.model,
+        sessionId: 'dsh-cozy-room:study',
+        system: options.system,
+        messages: [{ role: 'user', content: [{ type: 'text', text: options.user }], source: { kind: 'user' } }],
+        temperature: 0.6,
+        reasoningEffort: 'off',
+        signal: ac.signal,
+      })) streamText(chunk, out);
+      const text = out.join('').trim();
+      if (!text) { lastError = '模型没有返回内容'; continue; }
+      return { ok: true, text, model: cfg.provider + ':' + cfg.model };
+    } catch (error) {
+      lastError = String((error && error.message) || error);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { ok: false, reason: 'model-error', message: lastError || '模型调用失败' };
+}
+function parseStudyJson(text) {
+  const s = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  const m = s.match(/\{[\s\S]*\}/);
+  if (!m) return { ok: false, reason: 'bad-json' };
+  try { return { ok: true, value: JSON.parse(m[0]) }; }
+  catch { return { ok: false, reason: 'bad-json' }; }
+}
+async function readBookChapter(ctx, book, chunkIndex, studyModel) {
+  let raw = '';
+  try { raw = fs.readFileSync(bookTextFile(book.id), 'utf8'); }
+  catch { return { ok: false, reason: 'book-file-missing', message: '书的正文文件丢失' }; }
+  const chunks = splitChunks(raw, CHUNK_SIZE);
+  if (!chunks.length) return { ok: false, reason: 'book-empty', message: '书里没有可分的正文' };
+  const isWhole = chunkIndex === -1 || chunkIndex >= chunks.length;
+  const idx = isWhole ? 0 : Math.max(0, Math.min(chunks.length - 1, Number(chunkIndex)));
+  const system = [
+    '你在陪 ta 一起读书，用简短的中文写读书笔记。',
+    isWhole ? '这是读完整本书后的总结。' : '这是书里的一段（约三千字）。',
+    '只输出一个 JSON 对象：{"summary":"这段讲了什么（80–160字）","quote":"从原文里原样摘一句最值得记的话（不要太长）","thought":"以她的口吻写一句真实想法，第一人称，20–60字"}。',
+    'quote 必须是原文里真实出现过的句子，不要编造；整书总结的 quote 从笔记摘要里挑一句。',
+    '不要输出 JSON 以外的任何文字，不要用 markdown 代码块。',
+  ].join('\n');
+  const source = isWhole
+    ? (book.notes || []).map((n) => '· ' + (n.summary || '')).join('\n').slice(0, 6000)
+    : chunks[idx];
+  const user = (isWhole ? '整本书各段摘要：\n' : '这一段原文：\n') + source +
+    '\n\n书名：' + book.title + (book.author ? '（' + book.author + '）' : '') + '\n现在输出笔记 JSON。';
+  const gen = await studyGenerate(ctx, { studyModel, system, user });
+  if (!gen.ok) return gen;
+  const parsed = parseStudyJson(gen.text);
+  if (!parsed.ok) return { ok: false, reason: 'bad-output', message: '模型输出不是有效的笔记 JSON（已拒绝写入假笔记）' };
+  const v = parsed.value;
+  const summary = String(v.summary || '').trim();
+  const quote = String(v.quote || '').trim();
+  const thought = String(v.thought || '').trim();
+  if (!summary || !quote || !thought) return { ok: false, reason: 'incomplete-output', message: '模型笔记缺少字段（已拒绝写入假笔记）' };
+  return { ok: true, summary: summary.slice(0, 800), quote: quote.slice(0, 300), thought: thought.slice(0, 300), model: gen.model };
+}
+
+const BILI_HOME = process.env.DSH_HOME
+  ? path.join(process.env.DSH_HOME, 'bili-duty')
+  : path.join(os.homedir(), '.dsh', 'bili-duty');
+function readBiliHistory() {
+  const out = [];
+  const seenFile = path.join(BILI_HOME, 'seen.md');
+  try {
+    const lines = fs.readFileSync(seenFile, 'utf8').split(/\r?\n/);
+    let inSection = false;
+    for (const line of lines) {
+      if (/^##\s/.test(line)) { inSection = /看过的视频/.test(line); continue; }
+      if (!inSection) continue;
+      const m = /^\s*[-*]\s*(BV[0-9A-Za-z]{10})\s*(\d{4}-\d\d-\d\d)?/.exec(line);
+      if (!m) continue;
+      const d = m[2] ? Date.parse(m[2] + 'T12:00:00') : 0;
+      out.push({ id: 'v_' + m[1], title: m[1], url: 'https://www.bilibili.com/video/' + m[1], up: '', watchedAt: d || Date.now(), hasTranscript: false });
+    }
+  } catch {}
+  try {
+    const outDir = path.join(BILI_HOME, 'out');
+    for (const name of fs.readdirSync(outDir)) {
+      const ext = path.extname(name).toLowerCase();
+      if (!['.md', '.json', '.txt'].includes(ext)) continue;
+      const full = path.join(outDir, name);
+      const text = fs.readFileSync(full, 'utf8');
+      const re = /BV[0-9A-Za-z]{10}/g;
+      let m;
+      while ((m = re.exec(text))) {
+        const bv = m[0];
+        if (out.some((v) => v.id === 'v_' + bv)) continue;
+        const near = text.slice(Math.max(0, m.index - 160), m.index + 200);
+        const tm = /(?:标题|title)\s*[:：]\s*([^\n<]{2,80})/i.exec(near) || /^#{2,4}\s*(.+)$/m.exec(near);
+        out.push({ id: 'v_' + bv, title: tm ? tm[1].trim() : bv, url: 'https://www.bilibili.com/video/' + bv, up: '', watchedAt: fs.statSync(full).mtimeMs, hasTranscript: false });
+      }
+    }
+  } catch {}
+  return out;
+}
+function mergedVideos() {
+  const saved = readVideos();
+  const byId = new Map(saved.map((v) => [v.id, v]));
+  const merged = [];
+  for (const h of readBiliHistory()) {
+    const s = byId.get(h.id);
+    merged.push(s ? Object.assign({}, h, s) : h);
+    byId.delete(h.id);
+  }
+  for (const v of saved) if (byId.has(v.id)) merged.push(v);
+  merged.sort((a, b) => (b.watchedAt || 0) - (a.watchedAt || 0));
+  return merged;
+}
+async function generateVideoNote(ctx, video, studyModel) {
+  const system = [
+    '你在陪 ta 看一个 B 站视频，写一份很短的心得。',
+    '只输出一个 JSON 对象：{"points":["要点1","要点2","要点3"],"thought":"第一人称的感想，40–100字"}。',
+    video.hasTranscript && video.transcript
+      ? '下面给的是视频字幕摘录，请据此写三条具体要点。'
+      : '没有字幕，你只看到标题和简介：要点必须是保守推测，thought 里必须明确写「没字幕，只能看简介」，不要假装看过视频。',
+    '不要输出 JSON 以外的文字。',
+  ].join('\n');
+  const user = '视频标题：' + String(video.title || '') + '\nUP主：' + String(video.up || '未知') +
+    '\n链接：' + String(video.url || '') +
+    (video.hasTranscript && video.transcript ? '\n字幕摘录：\n' + String(video.transcript).slice(0, 6000) : '\n（无字幕，只有以上信息）');
+  const gen = await studyGenerate(ctx, { studyModel, system, user });
+  if (!gen.ok) return gen;
+  const parsed = parseStudyJson(gen.text);
+  if (!parsed.ok) return { ok: false, reason: 'bad-output', message: '模型输出不是有效的视频心得 JSON' };
+  const v = parsed.value;
+  const points = Array.isArray(v.points) ? v.points.map((p) => String(p).trim()).filter(Boolean).slice(0, 3) : [];
+  const thought = String(v.thought || '').trim();
+  if (points.length !== 3 || !thought) return { ok: false, reason: 'incomplete-output', message: '模型心得缺少要点或感想' };
+  const note = { points, thought, hasTranscript: !!video.hasTranscript };
+  if (!video.hasTranscript && !/没字幕|没有字幕|只能看简介|仅标题/.test(thought)) note.thought = '没字幕，只能看简介。' + thought;
+  return { ok: true, note, model: gen.model };
+}
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (c) => {
+      raw += c;
+      if (raw.length > (limit || 10000000)) { req.destroy(); reject(new Error('payload-too-large')); }
+    });
+    req.on('end', () => resolve(raw));
+    req.on('error', reject);
+  });
+}
+function sendJson(res, cors, status, obj) {
+  res.writeHead(status, Object.assign({}, cors, { 'Content-Type': 'application/json; charset=utf-8' }));
+  res.end(JSON.stringify(obj));
+}
+
 export function apply(ctx) {
   // One server per process: a reload must not leak the previous listener.
   try {
@@ -439,9 +765,172 @@ export function apply(ctx) {
         ...(origin && localOrigin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
       };
 
+      // CORS preflight for JSON APIs (needed when the injected client and this
+      // host are on different local ports, e.g. the 010 acceptance fixture).
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, Object.assign({}, cors, {
+          'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type',
+          'Access-Control-Max-Age': '600',
+        }));
+        res.end();
+        return;
+      }
+
       if (file === '/health.json' || file === '/health') {
         res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ app: 'dsh-cozy-room', build: BUILD_ID, port: server.address()?.port ?? null }));
+        return;
+      }
+
+      // ---- TASKS/010: books / videos / purse (all local, all JSON) ---------
+      if (file === '/books' && req.method === 'GET') {
+        sendJson(res, cors, 200, { ok: true, books: readBooks() });
+        return;
+      }
+      if (file === '/books/upload' && req.method === 'POST') {
+        readBody(req, 40000000).then((raw) => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          const name = String(body.name || '');
+          if (!/\.(txt|md|epub)$/i.test(name)) return sendJson(res, cors, 400, { ok: false, reason: 'bad-format', message: '只支持 txt / md / epub' });
+          let buf;
+          try { buf = Buffer.from(String(body.dataBase64 || ''), 'base64'); }
+          catch { return sendJson(res, cors, 400, { ok: false, reason: 'bad-data', message: '文件内容无法解码' }); }
+          if (!buf.length) return sendJson(res, cors, 400, { ok: false, reason: 'empty', message: '文件是空的' });
+          const parsed = extractPlainText(name, buf);
+          if (!parsed.ok) return sendJson(res, cors, 400, { ok: false, reason: parsed.reason, message: '读不出正文（编码不支持或文件损坏）' });
+          const plain = parsed.text;
+          const chunks = splitChunks(plain, CHUNK_SIZE);
+          if (!chunks.length) return sendJson(res, cors, 400, { ok: false, reason: 'empty', message: '正文里没有可读文字' });
+          const books = readBooks();
+          const book = {
+            id: newId('b'),
+            title: name.replace(/\.[^.]+$/, ''),
+            author: '',
+            format: parsed.format,
+            addedAt: Date.now(),
+            totalChars: plain.length,
+            chunks: chunks.length,
+            cursor: 0,
+            notes: [],
+          };
+          writeJsonFile(bookTextFile(book.id), plain);
+          books.push(book);
+          writeBooks(books);
+          sendJson(res, cors, 200, { ok: true, book });
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'upload-error', message: String(error && error.message) }));
+        return;
+      }
+      let bookMatch = /^\/books\/([^/]+)\/read$/.exec(file);
+      if (bookMatch && req.method === 'POST') {
+        const id = bookMatch[1];
+        readBody(req, 20000).then((raw) => {
+          const books = readBooks();
+          const book = books.find((b) => b.id === id);
+          if (!book) return sendJson(res, cors, 404, { ok: false, reason: 'not-found', message: '没有这本书' });
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          const done = Number(book.cursor) >= Number(book.chunks || 0);
+          return readBookChapter(ctx, book, done ? -1 : Number(book.cursor), body.studyModel).then((result) => {
+            if (!result.ok) return sendJson(res, cors, 502, Object.assign({ ok: false }, result));
+            const note = { chunk: done ? -1 : Number(book.cursor), summary: result.summary, quote: result.quote, thought: result.thought, model: result.model, ts: Date.now() };
+            book.notes = Array.isArray(book.notes) ? book.notes : [];
+            book.notes.push(note);
+            if (!done) book.cursor = Number(book.cursor) + 1;
+            writeBooks(books);
+            sendJson(res, cors, 200, { ok: true, summary: result.summary, quote: result.quote, thought: result.thought, cursor: book.cursor, chunks: book.chunks, wholeBook: done, model: result.model, note });
+          });
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'read-error', message: String(error && error.message) }));
+        return;
+      }
+      bookMatch = /^\/books\/([^/]+)\/notes$/.exec(file);
+      if (bookMatch && req.method === 'GET') {
+        const book = readBooks().find((b) => b.id === bookMatch[1]);
+        if (!book) { sendJson(res, cors, 404, { ok: false, reason: 'not-found' }); return; }
+        sendJson(res, cors, 200, { ok: true, notes: Array.isArray(book.notes) ? book.notes : [], cursor: book.cursor, chunks: book.chunks });
+        return;
+      }
+      bookMatch = /^\/books\/([^/]+)$/.exec(file);
+      if (bookMatch && req.method === 'DELETE') {
+        const id = bookMatch[1];
+        const books = readBooks();
+        const next = books.filter((b) => b.id !== id);
+        if (next.length === books.length) { sendJson(res, cors, 404, { ok: false, reason: 'not-found' }); return; }
+        writeBooks(next);
+        try { fs.rmSync(bookTextFile(id), { force: true }); } catch {}
+        sendJson(res, cors, 200, { ok: true });
+        return;
+      }
+
+      if (file === '/videos' && req.method === 'GET') {
+        sendJson(res, cors, 200, { ok: true, videos: mergedVideos() });
+        return;
+      }
+      if (file === '/videos/add' && req.method === 'POST') {
+        readBody(req, 20000).then((raw) => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          const url = String(body.url || '').trim();
+          const bv = (url.match(/BV[0-9A-Za-z]{10}/) || [])[0];
+          if (!bv) return sendJson(res, cors, 400, { ok: false, reason: 'bad-url', message: '请粘贴包含 BV 号的 B 站视频链接' });
+          const videos = readVideos();
+          const id = 'v_' + bv;
+          let video = videos.find((v) => v.id === id);
+          if (!video) {
+            video = { id, title: String(body.title || bv).slice(0, 160), url: 'https://www.bilibili.com/video/' + bv, up: String(body.up || '').slice(0, 60), watchedAt: Number(body.watchedAt) || Date.now(), hasTranscript: !!body.hasTranscript, transcript: String(body.transcript || '').slice(0, 20000), notes: null };
+            videos.push(video);
+            writeVideos(videos);
+          }
+          sendJson(res, cors, 200, { ok: true, video });
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'add-error', message: String(error && error.message) }));
+        return;
+      }
+      let videoMatch = /^\/videos\/([^/]+)\/notes$/.exec(file);
+      if (videoMatch && req.method === 'POST') {
+        const id = videoMatch[1];
+        readBody(req, 20000).then((raw) => {
+          const videos = readVideos();
+          const video = videos.find((v) => v.id === id) || mergedVideos().find((v) => v.id === id);
+          if (!video) return sendJson(res, cors, 404, { ok: false, reason: 'not-found', message: '没有这条视频' });
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          return generateVideoNote(ctx, video, body.studyModel).then((result) => {
+            if (!result.ok) return sendJson(res, cors, 502, Object.assign({ ok: false }, result));
+            const next = readVideos();
+            let target = next.find((v) => v.id === id);
+            if (!target) { target = Object.assign({}, video); next.push(target); }
+            target.notes = result.note;
+            writeVideos(next);
+            sendJson(res, cors, 200, { ok: true, notes: result.note, model: result.model });
+          });
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'notes-error', message: String(error && error.message) }));
+        return;
+      }
+
+      if (file === '/purse' && req.method === 'GET') {
+        sendJson(res, cors, 200, Object.assign({ ok: true }, readPurse()));
+        return;
+      }
+      if (file === '/purse/give' && req.method === 'POST') {
+        readBody(req, 20000).then((raw) => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          const amount = Number(body.amount);
+          if (!isFinite(amount) || amount <= 0 || amount > 100000) return sendJson(res, cors, 400, { ok: false, reason: 'bad-amount', message: '金额必须是正数' });
+          const purse = readPurse();
+          purse.entries.push({
+            ts: Date.now(),
+            amount,
+            reason: String(body.reason || '').slice(0, 160),
+            refType: String(body.refType || '').slice(0, 20),
+            refId: String(body.refId || '').slice(0, 80),
+            refTitle: String(body.refTitle || '').slice(0, 160),
+          });
+          purse.balance = Math.round((purse.balance + amount) * 100) / 100;
+          writePurse(purse);
+          sendJson(res, cors, 200, Object.assign({ ok: true }, purse));
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'purse-error', message: String(error && error.message) }));
         return;
       }
 
