@@ -509,6 +509,52 @@ function splitChunks(text, size) {
   return chunks.length ? chunks : [normalized.slice(0, size)];
 }
 
+function readZhipuKey() {
+  if (process.env.ZHIPU_API_KEY) return process.env.ZHIPU_API_KEY;
+  try {
+    const yaml = fs.readFileSync(path.join(os.homedir(), '.dsh', '.credentials.yaml'), 'utf8');
+    const m = yaml.match(/ZHIPU_API_KEY:\s*(\S+)/);
+    if (m) return m[1];
+  } catch (e) {}
+  return '';
+}
+
+async function zhipuChat(system, user, model, timeoutMs) {
+  const key = readZhipuKey();
+  if (!key) return { ok: false, message: 'missing ZHIPU_API_KEY' };
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs || 60000);
+  try {
+    const res = await fetch('https://open.bigmodel.cn/api/paas/v4/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+        temperature: 0.6,
+        max_tokens: 1200,
+      }),
+      signal: ac.signal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const msg = (data && data.error && (data.error.message || data.error.code)) || ('http-' + res.status);
+      return { ok: false, message: String(msg), status: res.status };
+    }
+    const text = data && data.choices && data.choices[0] && data.choices[0].message
+      ? String(data.choices[0].message.content || '').trim() : '';
+    if (!text) return { ok: false, message: 'empty response' };
+    return { ok: true, text };
+  } catch (error) {
+    return { ok: false, message: String((error && error.message) || error) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function studyModelCandidates(ctx, studyModel) {
   if (studyModel === 'current') {
     const sel = ctx.agentDefaultModel && ctx.agentDefaultModel.currentSelection ? ctx.agentDefaultModel.currentSelection() : null;
@@ -522,36 +568,43 @@ function studyModelCandidates(ctx, studyModel) {
   ];
 }
 async function studyGenerate(ctx, options) {
-  const llm = ctx.llm;
-  if (!llm || typeof llm.stream !== 'function') return { ok: false, reason: 'llm-missing', message: '模型服务不可用' };
-  const candidates = studyModelCandidates(ctx, options.studyModel);
-  if (!candidates.length) return { ok: false, reason: 'model-missing', message: '没有可用的模型（studyModel=current 但聊天模型未选）' };
-  let lastError = null;
-  for (const cfg of candidates) {
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), options.timeoutMs || STUDY_TIMEOUT_MS);
-    const out = [];
-    try {
-      for await (const chunk of llm.stream({
-        provider: cfg.provider,
-        model: cfg.model,
-        sessionId: 'dsh-cozy-room:study',
-        system: options.system,
-        messages: [{ role: 'user', content: [{ type: 'text', text: options.user }], source: { kind: 'user' } }],
-        temperature: 0.6,
-        reasoningEffort: 'off',
-        signal: ac.signal,
-      })) streamText(chunk, out);
-      const text = out.join('').trim();
-      if (!text) { lastError = '模型没有返回内容'; continue; }
-      return { ok: true, text, model: cfg.provider + ':' + cfg.model };
-    } catch (error) {
-      lastError = String((error && error.message) || error);
-    } finally {
-      clearTimeout(timer);
+  const tried = [];
+  // 1) Free Zhipu models, called directly (DSH's provider route can throttle/return empty).
+  if (options.studyModel !== 'current') {
+    for (const m of ['glm-4.7-flash', 'glm-4-flash-250414']) {
+      const r = await zhipuChat(options.system, options.user, m, options.timeoutMs || STUDY_TIMEOUT_MS);
+      if (r.ok) return { ok: true, text: r.text, model: 'zhipu:' + m };
+      tried.push(m + ': ' + r.message);
     }
   }
-  return { ok: false, reason: 'model-error', message: lastError || '模型调用失败' };
+  // 2) Fall back to the chat model through DSH.
+  const llm = ctx.llm;
+  const sel = ctx.agentDefaultModel && ctx.agentDefaultModel.currentSelection ? ctx.agentDefaultModel.currentSelection() : null;
+  if (!llm || typeof llm.stream !== 'function' || !sel || !sel.provider || !sel.model) {
+    return { ok: false, reason: 'model-error', message: tried.join(' ; ') || '模型服务不可用' };
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), options.timeoutMs || STUDY_TIMEOUT_MS);
+  const out = [];
+  try {
+    for await (const chunk of llm.stream({
+      provider: sel.provider,
+      model: sel.model,
+      sessionId: 'dsh-cozy-room:study',
+      system: options.system,
+      messages: [{ role: 'user', content: [{ type: 'text', text: options.user }], source: { kind: 'user' } }],
+      temperature: 0.6,
+      reasoningEffort: 'off',
+      signal: ac.signal,
+    })) streamText(chunk, out);
+  } catch (error) {
+    tried.push('fallback: ' + String((error && error.message) || error));
+  } finally {
+    clearTimeout(timer);
+  }
+  const text = out.join('').trim();
+  if (!text) return { ok: false, reason: 'model-error', message: tried.join(' ; ') || '模型没有返回内容' };
+  return { ok: true, text, model: sel.provider + ':' + sel.model };
 }
 function parseStudyJson(text) {
   const s = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
