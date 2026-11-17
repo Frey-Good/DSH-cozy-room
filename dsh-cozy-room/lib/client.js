@@ -2567,7 +2567,7 @@
           postRoomRead(true);
           if (readSessionTimer) { clearTimeout(readSessionTimer); readSessionTimer = 0; }
           // One reading session lasts 10–20 minutes; she stays in the book.
-          const ms = 10 * 60 * 1000 + Math.random() * 10 * 60 * 1000;
+          const ms = window.__cozyReadMs || (10 * 60 * 1000 + Math.random() * 10 * 60 * 1000);
           readSessionTimer = setTimeout(function () {
             readSessionTimer = 0;
             postRoomRead(false);
