@@ -2571,6 +2571,13 @@
           readSessionTimer = setTimeout(function () {
             readSessionTimer = 0;
             postRoomRead(false);
+            // Let the user know she finished this reading session.
+            const lines = [
+              '这一章我看完了，笔记放在书里了。',
+              '看完了，有点想跟你说说。',
+              '合上书了。这段我记下来了。',
+            ];
+            addPhoneMessage(lines[Math.floor(Math.random() * lines.length)], 'her');
           }, ms);
         }
         function stopReadSession() {
