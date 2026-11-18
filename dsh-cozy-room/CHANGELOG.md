@@ -1,5 +1,21 @@
 # Changelog
 
+## 未发布 — 2026-11-19（验收回归修复）
+
+### 修复
+
+- **改名会把尾缀吞进名字**：说「你以后叫大肥鱼吧」，她叫了「大肥鱼吧」。改为先剥离「吧/好不好/行吗/呗/啊/呀/哦」再取名字（`anime-room/js/mind.js`）
+- **改名后身份字段缺失**：在还没出生过的目录里改名，`identity.json` 只有一个 `name`，生日/星座/八字/性格/宣言全空，且永远不会补。`backfillIdentity()` 现在只补缺失字段（绝不覆盖已有值），`/rename` 也先补后写
+- **整本书反复总结**：读完的书再点「读一章」会一次次追加 `chunk=-1` 的整书笔记。现在返回已存在的那条（`reused:true`），不再追加
+- **没字幕的视频仍在猜画面**：prompt 明确禁止推测人物/场景/情节/访谈/数据/趋势
+
+### 测试支持
+
+- `/health.json` 增加 `dataDir` 与 `isolated`，任何破坏性测试前可先自证隔离
+- `/reset` 必须显式传 `scope`（不传 → 400，什么都不清）；真实目录 `scope=all` 需要 `confirm:"REAL_DATA"`；清空记忆前自动存 `memory.jsonl.bak`
+- `readUntil`（30 分钟看书上限）暴露为 `__purpleRoom.getReadUntil()` / `debugSetReadUntil(ms)`
+- 端口可用 `DSH_COZY_ROOM_PORT` 指定
+
 ## 1.3.0 — 2026-11-13
 
 ### 新增
