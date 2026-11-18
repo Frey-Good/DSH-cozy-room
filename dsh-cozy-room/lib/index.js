@@ -34,7 +34,7 @@ const MIME = {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
-const DEFAULT_PORT = 8140;
+const DEFAULT_PORT = Number(process.env.DSH_COZY_ROOM_PORT) || 8140;
 const BUILD_ID = 'dsh-cozy-room:1.3.0';
 const PORT_SCAN = 12;
 const DATA_DIR = process.env.DSH_COZY_ROOM_DATA || path.join(os.homedir(), '.dsh', 'cozy-room');
