@@ -338,9 +338,44 @@ async function reflectSelf(ctx, body) {
   return { ok: true, text: selfTextClean, user: taPart };
 }
 
+// A partial identity.json (e.g. written by /rename before she ever "was born")
+// used to be returned as-is forever, leaving birthday/sign/bazi/traits missing
+// (reported 2026-11-19, K01). Fill only what is absent — never overwrite a value.
+const IDENTITY_FIELDS = ['birthday', 'sign', 'animal', 'bazi', 'traits', 'line'];
+
+async function backfillIdentity(ctx, identity) {
+  const missing = IDENTITY_FIELDS.filter((k) => {
+    const v = identity[k];
+    return v == null || v === '' || (Array.isArray(v) && !v.length);
+  });
+  if (!missing.length) return identity;
+  let when = new Date();
+  try {
+    if (identity.birthday) {
+      const parsed = new Date(String(identity.birthday).replace(/\//g, '-'));
+      if (!Number.isNaN(parsed.getTime())) when = parsed;
+    } else if (process.env.DSH_COZY_ROOM_BIRTHDAY) when = new Date(process.env.DSH_COZY_ROOM_BIRTHDAY);
+    else {
+      const raw = fs.readFileSync(path.join(DATA_DIR, 'birthday.txt'), 'utf8').trim();
+      if (raw) when = new Date(raw);
+    }
+  } catch {}
+  const birth = computeBirth(when);
+  const seed = (await llmSeed(ctx, birth)) || fallbackSeed(birth.sign, birth.animal);
+  const merged = { ...identity };
+  for (const k of missing) {
+    const v = (birth && birth[k]) ?? (seed && seed[k]);
+    if (v != null && v !== '') merged[k] = v;
+  }
+  if (!merged.name) merged.name = '小蓝';
+  if (!merged.createdAt) merged.createdAt = Date.now();
+  writeIdentity(merged);
+  return merged;
+}
+
 async function ensureIdentity(ctx) {
   const cached = readIdentity();
-  if (cached) return cached;
+  if (cached) return backfillIdentity(ctx, cached);
   let when = new Date();
   try {
     if (process.env.DSH_COZY_ROOM_BIRTHDAY) when = new Date(process.env.DSH_COZY_ROOM_BIRTHDAY);
@@ -702,7 +737,11 @@ async function generateVideoNote(ctx, video, studyModel) {
     '只输出一个 JSON 对象：{"points":["要点1","要点2","要点3"],"thought":"第一人称的感想，40–100字"}。',
     video.hasTranscript && video.transcript
       ? '下面给的是视频字幕摘录，请据此写三条具体要点。'
-      : '没有字幕，你只看到标题和简介：要点必须是保守推测，thought 里必须明确写「没字幕，只能看简介」，不要假装看过视频。',
+      : [
+          '没有字幕，你只看到标题和简介，所以三条要点只能是「这个标题让我想到…」这类从标题能推出来的东西。',
+          '禁止推测画面里出现了什么（人物、场景、情节、访谈、数据、趋势都算画面外推）。',
+          'thought 里必须明确写「没字幕，只能看简介」，不要假装看过视频。',
+        ].join('\n'),
     '不要输出 JSON 以外的文字。',
   ].join('\n');
   const user = '视频标题：' + String(video.title || '') + '\nUP主：' + String(video.up || '未知') +
@@ -892,6 +931,25 @@ export function apply(ctx) {
           let body = {};
           try { body = JSON.parse(raw || '{}'); } catch {}
           const done = Number(book.cursor) >= Number(book.chunks || 0);
+          if (done) {
+            // Asking again for a finished book used to append another whole-book
+            // note every time (reported 2026-11-19). Hand back the one already saved.
+            const prev = (Array.isArray(book.notes) ? book.notes : []).find((n) => n && n.chunk === -1);
+            if (prev) {
+              return sendJson(res, cors, 200, {
+                ok: true,
+                summary: prev.summary,
+                quote: prev.quote,
+                thought: prev.thought,
+                cursor: book.cursor,
+                chunks: book.chunks,
+                wholeBook: true,
+                reused: true,
+                model: prev.model,
+                note: prev,
+              });
+            }
+          }
           return readBookChapter(ctx, book, done ? -1 : Number(book.cursor), body.studyModel).then((result) => {
             if (!result.ok) return sendJson(res, cors, 502, Object.assign({ ok: false }, result));
             const note = { chunk: done ? -1 : Number(book.cursor), summary: result.summary, quote: result.quote, thought: result.thought, model: result.model, ts: Date.now() };
@@ -1106,7 +1164,7 @@ export function apply(ctx) {
       if (file === '/rename' && req.method === 'POST') {
         let raw = '';
         req.on('data', (c) => { raw += c; if (raw.length > 20000) req.destroy(); });
-        req.on('end', () => {
+        req.on('end', async () => {
           let name = '';
           try { name = String(JSON.parse(raw || '{}').name || '').trim(); } catch (e) {}
           if (!/^[\u4e00-\u9fa5A-Za-z0-9]{1,12}$/.test(name)) {
@@ -1114,13 +1172,21 @@ export function apply(ctx) {
             res.end(JSON.stringify({ ok: false, reason: 'bad-name' }));
             return;
           }
-          const identity = readIdentity() || {};
-          identity.name = name;
-          // only touch identity.json: never overwrite the evolved self.md
-          fs.mkdirSync(DATA_DIR, { recursive: true });
-          fs.writeFileSync(IDENTITY_FILE, JSON.stringify(identity, null, 2), 'utf8');
-          res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: true, name }));
+          try {
+            const identity = readIdentity() || {};
+            // Renaming must not leave a half-born identity behind (K01): make sure
+            // the birth fields exist, then write the name on top.
+            const filled = await backfillIdentity(ctx, identity);
+            filled.name = name;
+            // only touch identity.json: never overwrite the evolved self.md
+            fs.mkdirSync(DATA_DIR, { recursive: true });
+            fs.writeFileSync(IDENTITY_FILE, JSON.stringify(filled, null, 2), 'utf8');
+            res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: true, name, identity: filled }));
+          } catch (error) {
+            res.writeHead(500, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, reason: 'rename-error', message: String(error && error.message) }));
+          }
         });
         return;
       }

@@ -560,6 +560,13 @@
         return true;
       },
       isReading: function () { return !!reading; },
+      // Test hooks (E04): the 30-minute cap lives in a closure otherwise, so the
+      // acceptance suite could not verify it without waiting half an hour.
+      getReadUntil: function () { return readUntil || 0; },
+      debugSetReadUntil: function (ms) {
+        readUntil = Date.now() + Math.max(0, Number(ms) || 0);
+        return readUntil;
+      },
       // Brought back from the desktop: wake up, play a while, then sleep again.
       returnedToRoom: function () {
         cancelResleep();

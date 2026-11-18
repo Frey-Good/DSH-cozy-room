@@ -2277,6 +2277,9 @@
     debugSetNight: function (v) { state.night = !!v; world.setNight(!!v); updateNightButton(); },
     debugPet: function () { petCharacter(); },
     debugPlayExtra: function (id) { return state.char && state.char.obj.playExtra ? state.char.obj.playExtra(id) : false; },
+    // E04: the 30-minute reading cap is a closure inside video-pet.js, so expose it.
+    getReadUntil: function () { return state.char && state.char.obj.getReadUntil ? state.char.obj.getReadUntil() : 0; },
+    debugSetReadUntil: function (ms) { return state.char && state.char.obj.debugSetReadUntil ? state.char.obj.debugSetReadUntil(ms) : 0; },
     debugChore: function (kind) {
       if (!PR.roomlife) return null;
       var r = PR.roomlife.load() || PR.store.state.room;

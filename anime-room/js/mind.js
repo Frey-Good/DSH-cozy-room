@@ -43,7 +43,10 @@ PR.mind = (function () {
   function handle(text) {
     var raw = String(text || '');
     // rename: “你以后叫大肥鱼吧” / “你就叫阿蓝”
-    var rn = /你(?:以后|就)?叫(?:做)?([\u4e00-\u9fa5A-Za-z0-9]{1,8})(?:吧|好不好|行吗)?$/.exec(raw.trim());
+    // Trailing politeness must be stripped BEFORE capturing, otherwise the lazy
+    // class eats「吧」and she ends up named「大肥鱼吧」(reported 2026-11-19, C11).
+    var said = raw.trim().replace(/(?:吧|好不好|行吗|呗|啊|呀|哦)[\s。.!！,，~～]*$/, '');
+    var rn = /你(?:以后|就)?叫(?:做)?([\u4e00-\u9fa5A-Za-z0-9]{1,8})$/.exec(said);
     if (rn && !/什么|啥|谁/.test(raw)) {
       try {
         fetch('/rename', {
