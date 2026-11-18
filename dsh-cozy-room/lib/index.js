@@ -832,7 +832,14 @@ export function apply(ctx) {
 
       if (file === '/health.json' || file === '/health') {
         res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ app: 'dsh-cozy-room', build: BUILD_ID, port: server.address()?.port ?? null }));
+        res.end(JSON.stringify({
+          app: 'dsh-cozy-room',
+          build: BUILD_ID,
+          port: server.address()?.port ?? null,
+          // Testers must prove which data dir is live before any destructive call.
+          dataDir: DATA_DIR,
+          isolated: !!process.env.DSH_COZY_ROOM_DATA,
+        }));
         return;
       }
 
@@ -1031,7 +1038,24 @@ export function apply(ctx) {
         req.on('data', (c) => { raw += c; if (raw.length > 20000) req.destroy(); });
         req.on('end', () => {
           let scope = 'memory';
-          try { scope = String(JSON.parse(raw || '{}').scope || 'memory'); } catch (e) {}
+          let confirm = '';
+          try {
+            const b = JSON.parse(raw || '{}');
+            scope = String(b.scope || 'memory');
+            confirm = String(b.confirm || '');
+          } catch (e) {}
+          // Guard rail after the 2026-11-16 incident: a live (non-isolated) data dir
+          // can only be wiped when the caller says so explicitly.
+          if (scope === 'all' && !process.env.DSH_COZY_ROOM_DATA && confirm !== 'REAL_DATA') {
+            res.writeHead(403, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({
+              ok: false,
+              reason: 'real-data-guard',
+              message: '这是真实数据目录，scope=all 需要 body 里带 confirm:"REAL_DATA"；测试请改用 DSH_COZY_ROOM_DATA 指向的隔离目录',
+              dataDir: DATA_DIR,
+            }));
+            return;
+          }
           try {
             if (scope === 'memory') {
               fs.writeFileSync(MEMORY_FILE, '', 'utf8');
