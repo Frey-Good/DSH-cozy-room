@@ -147,7 +147,8 @@ async function reset(scope) {
     await fetch('/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scope }),
+      // The two dialogs above are the human confirmation the server guard wants.
+      body: JSON.stringify({ scope, confirm: scope === 'all' ? 'REAL_DATA' : '' }),
     });
     location.reload();
   } catch (e) {

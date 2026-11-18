@@ -727,7 +727,7 @@ function readBody(req, limit) {
       raw += c;
       if (raw.length > (limit || 10000000)) { req.destroy(); reject(new Error('payload-too-large')); }
     });
-    req.on('end', () => resolve(raw));
+    req.on('end', () => resolve(String(raw).replace(/^\uFEFF/, '')));
     req.on('error', reject);
   });
 }
@@ -1037,15 +1037,28 @@ export function apply(ctx) {
         let raw = '';
         req.on('data', (c) => { raw += c; if (raw.length > 20000) req.destroy(); });
         req.on('end', () => {
-          let scope = 'memory';
+          let scope = '';
           let confirm = '';
+          let parsedOk = false;
           try {
             const b = JSON.parse(raw || '{}');
-            scope = String(b.scope || 'memory');
+            const s = String(b.scope || '');
+            if (s === 'memory' || s === 'all') { scope = s; parsedOk = true; }
             confirm = String(b.confirm || '');
           } catch (e) {}
-          // Guard rail after the 2026-11-16 incident: a live (non-isolated) data dir
-          // can only be wiped when the caller says so explicitly.
+          // Guard rail after the 2026-11-16/17 incidents: no destructive default.
+          // A request that does not name an explicit scope changes nothing.
+          if (!parsedOk) {
+            res.writeHead(400, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({
+              ok: false,
+              reason: 'scope-required',
+              message: '必须显式传 {"scope":"memory"} 或 {"scope":"all"}；不传不会清任何东西',
+              dataDir: DATA_DIR,
+            }));
+            return;
+          }
+          // A live (non-isolated) data dir can only be wiped when the caller says so.
           if (scope === 'all' && !process.env.DSH_COZY_ROOM_DATA && confirm !== 'REAL_DATA') {
             res.writeHead(403, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({
@@ -1056,6 +1069,10 @@ export function apply(ctx) {
             }));
             return;
           }
+          // Always keep one copy before clearing, so a mistake is recoverable.
+          try {
+            if (fs.existsSync(MEMORY_FILE)) fs.copyFileSync(MEMORY_FILE, MEMORY_FILE + '.bak');
+          } catch (e) {}
           try {
             if (scope === 'memory') {
               fs.writeFileSync(MEMORY_FILE, '', 'utf8');
