@@ -152,20 +152,38 @@ export function createDigest(deps) {
   ].join('\n');
 
   // why 里必须带上来自字幕的具体物，否则重试一次
+  // 注意：数字太容易撞（"8种方案" 里就有 8），不能当具体性证据；
+  // 而且如果 why 引用了材料里根本没有的英文术语，那就是幻觉，直接判不合格。
   function whyIsSpecific(why, item) {
     const w = String(why || '');
-    if (w.length < 12) return false;
+    if (w.length < 16) return false;
     const d = item.digest || {};
     const hay = [d.summary || '', (d.points || []).join(' '), d.topic || ''].join(' ');
-    // 拉丁词/数字（工具名、帧率、数字）出现在 why 里，且材料里也有 = 具体
-    const tokens = w.match(/[A-Za-z][A-Za-z0-9+.\-]{1,}|[0-9]+(\.[0-9]+)?/g) || [];
-    if (tokens.some((t) => t.length >= 2 && hay.toLowerCase().includes(t.toLowerCase()))) return true;
-    // 中文专有说法：why 和材料共有的 3 字以上片段
-    for (let i = 0; i + 3 <= w.length; i += 1) {
-      const seg = w.slice(i, i + 3);
-      if (/^[\u4e00-\u9fa5]{3}$/.test(seg) && hay.includes(seg)) return true;
+    const hayLower = hay.toLowerCase();
+    // 英文/型号类术语（≥3 字符，如 Clip、J-cut、CDAS、Seedance）
+    const latin = w.match(/[A-Za-z][A-Za-z0-9+.\-]{2,}/g) || [];
+    const latinHits = latin.filter((t) => hayLower.includes(t.toLowerCase()));
+    if (latin.length && !latinHits.length) return false; // 引用了材料里没有的术语 = 编
+    if (latinHits.length) return true;
+    // 中文：要求 4 字以上的连续片段在材料里出现（3 字太容易凑）
+    for (let i = 0; i + 4 <= w.length; i += 1) {
+      const seg = w.slice(i, i + 4);
+      if (/^[\u4e00-\u9fa5]{4}$/.test(seg) && hay.includes(seg)) return true;
     }
     return false;
+  }
+
+  /** plan 里不许出现不存在的第 N 条（3 条材料却写"第 5 条"）。 */
+  function planIsSound(plan, count) {
+    const bad = (plan || []).some((s) => {
+      const refs = String(s).match(/第\s*([0-9一二三四五六七八九十]+)\s*条/g) || [];
+      return refs.some((r) => {
+        const n = r.replace(/[^0-9一二三四五六七八九十]/g, '');
+        const num = /^[0-9]+$/.test(n) ? Number(n) : '一二三四五六七八九十'.indexOf(n.slice(-1)) + 1;
+        return num > count;
+      });
+    });
+    return !bad;
   }
 
   async function report(topic, items) {
@@ -210,16 +228,21 @@ export function createDigest(deps) {
           };
         });
         const vague = picks.filter((p) => !p.specific && String(p.why || '').length > 0);
+        const plan = Array.isArray(v.plan) ? v.plan.slice(0, 4).map((s) => String(s).slice(0, 200)) : [];
         if (vague.length) {
-          lastReject = `这几条的 why 太笼统、没说到具体东西：${vague.map((p) => p.title).slice(0, 3).join('、')}`;
+          lastReject = `这几条的 why 太笼统或引用了材料里没有的东西：${vague.map((p) => `${p.title}（${p.why.slice(0, 30)}）`).slice(0, 2).join('、')}`;
           continue; // 再试一次
+        }
+        if (!planIsSound(plan, list.length)) {
+          lastReject = `plan 里提到了不存在的条目（材料只有 ${list.length} 条）。`;
+          continue;
         }
         return {
           ok: true,
           report: {
             topic: String(topic || ''),
             overview: String(v.overview).slice(0, 1200),
-            plan: Array.isArray(v.plan) ? v.plan.slice(0, 4).map((s) => String(s).slice(0, 200)) : [],
+            plan,
             picks: picks.map(({ specific, ...p }) => p),
             caveat: String(v.caveat || '').slice(0, 400),
             anyNoSub: list.some((x) => !x.hasSub),
