@@ -100,12 +100,37 @@ function writeIdentity(identity) {
   fs.writeFileSync(SELF_FILE, lines.join('\n'), 'utf8');
 }
 
-function streamText(chunk, out) {
+// `llm.stream` always ends with exactly one terminal `finish` chunk; a failed
+// call is NOT an exception, it is `finish.reason = {kind:'error', failure}`.
+// Ignoring it made every model failure look like an empty answer (2026-11-19:
+// reasoningEffort:'off' is unsupported on bailian/deepseek-v4.1-flash, so she
+// silently fell back to canned lines for days).
+function streamText(chunk, out, state) {
   if (!chunk || typeof chunk !== 'object') return;
-  if (typeof chunk.text === 'string') out.push(chunk.text);
+  // Chunk protocol: {type:'text-delta'|'reasoning-delta'|'block-start'|...}.
+  // Reasoning deltas also carry `.text`; pushing them glued her inner monologue
+  // onto every answer ("（她这么晚问我在做什么…）刚把花浇了"), which read as
+  // 词不达意. Only visible text counts.
+  const t = chunk.type;
+  if (t === 'reasoning-delta' || t === 'tool-call-delta') return;
+  if (typeof chunk.text === 'string' && (t === 'text-delta' || t === undefined)) out.push(chunk.text);
   if (Array.isArray(chunk.blocks)) {
     for (const b of chunk.blocks) if (b && b.type === 'text' && typeof b.text === 'string') out.push(b.text);
   }
+  if (t === 'finish' && state) state.finish = chunk.reason || { kind: 'unknown' };
+}
+
+function finishFailure(state) {
+  const r = state && state.finish;
+  if (!r) return null;
+  if (r.kind !== 'error' && r.kind !== 'aborted') return null;
+  const f = r.failure || {};
+  const code = f.code || String(r.kind);
+  return {
+    reason: r.kind === 'aborted' ? 'model-aborted' : 'model-error',
+    code,
+    message: f.message ? code + ': ' + f.message : code,
+  };
 }
 
 async function llmSeed(ctx, birth) {
@@ -117,6 +142,7 @@ async function llmSeed(ctx, birth) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 30000);
     const out = [];
+    const state = {};
     try {
       for await (const chunk of llm.stream({
         provider: sel.provider,
@@ -129,11 +155,15 @@ async function llmSeed(ctx, birth) {
           source: { kind: 'user' },
         }],
         temperature: 1,
-        reasoningEffort: 'off',
-        signal: ac.signal,
-      })) streamText(chunk, out);
+          signal: ac.signal,
+      })) streamText(chunk, out, state);
     } finally {
       clearTimeout(timer);
+    }
+    const failed = finishFailure(state);
+    if (failed) {
+      ctx.logger?.warn?.('[dsh-cozy-room] identity seed model failed: ' + failed.message);
+      return null;
     }
     const raw = out.join('').trim();
     const m = raw.match(/\{[\s\S]*\}/);
@@ -188,6 +218,7 @@ async function quipReply(ctx, body) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 10000);
   const out = [];
+    const state = {};
   try {
     for await (const chunk of llm.stream({
       provider: sel.provider,
@@ -196,14 +227,15 @@ async function quipReply(ctx, body) {
       system,
       messages: [{ role: 'user', content: [{ type: 'text', text: user }], source: { kind: 'user' } }],
       temperature: 1,
-      reasoningEffort: 'off',
       signal: ac.signal,
-    })) streamText(chunk, out);
+    })) streamText(chunk, out, state);
   } catch (error) {
     return { ok: false, reason: String(error && error.message) };
   } finally {
     clearTimeout(timer);
   }
+  const failed = finishFailure(state);
+  if (failed) return { ok: false, ...failed };
   let text = out.join('').trim().replace(/^["“”]|["“”]$/g, '').replace(/\s+/g, '');
   if (!text) return { ok: false, reason: 'empty' };
   return { ok: true, text: text.slice(0, 28) };
@@ -236,6 +268,7 @@ async function chatReply(ctx, body) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 30000);
   const out = [];
+    const state = {};
   try {
     for await (const chunk of llm.stream({
       provider: sel.provider,
@@ -248,14 +281,15 @@ async function chatReply(ctx, body) {
         source: { kind: 'user' },
       }],
       temperature: 1,
-      reasoningEffort: 'off',
       signal: ac.signal,
-    })) streamText(chunk, out);
+    })) streamText(chunk, out, state);
   } catch (error) {
     return { ok: false, reason: 'generate-error', message: String(error && error.message) };
   } finally {
     clearTimeout(timer);
   }
+  const failed = finishFailure(state);
+  if (failed) return { ok: false, ...failed };
   const text = out.join('').trim().replace(/^["“]|["”]$/g, '');
   if (!text) return { ok: false, reason: 'empty' };
   return { ok: true, text: text.slice(0, 200) };
@@ -294,6 +328,7 @@ async function reflectSelf(ctx, body) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 30000);
   const out = [];
+    const state = {};
   try {
     for await (const chunk of llm.stream({
       provider: sel.provider,
@@ -302,14 +337,15 @@ async function reflectSelf(ctx, body) {
       system,
       messages: [{ role: 'user', content: [{ type: 'text', text: user }], source: { kind: 'user' } }],
       temperature: 0.8,
-      reasoningEffort: 'off',
       signal: ac.signal,
-    })) streamText(chunk, out);
+    })) streamText(chunk, out, state);
   } catch (error) {
     return { ok: false, reason: String(error && error.message) };
   } finally {
     clearTimeout(timer);
   }
+  const failed = finishFailure(state);
+  if (failed) return { ok: false, ...failed };
   let text = out.join('').trim();
   if (!text) return { ok: false, reason: 'empty' };
   const parts = text.split(/={3,}\s*TA\s*={3,}/i);
@@ -621,6 +657,7 @@ async function studyGenerate(ctx, options) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), options.timeoutMs || STUDY_TIMEOUT_MS);
   const out = [];
+  const state = {};
   try {
     for await (const chunk of llm.stream({
       provider: sel.provider,
@@ -629,14 +666,15 @@ async function studyGenerate(ctx, options) {
       system: options.system,
       messages: [{ role: 'user', content: [{ type: 'text', text: options.user }], source: { kind: 'user' } }],
       temperature: 0.6,
-      reasoningEffort: 'off',
       signal: ac.signal,
-    })) streamText(chunk, out);
+    })) streamText(chunk, out, state);
   } catch (error) {
     tried.push('fallback: ' + String((error && error.message) || error));
   } finally {
     clearTimeout(timer);
   }
+  const failed = finishFailure(state);
+  if (failed) tried.push('fallback: ' + failed.message);
   const text = out.join('').trim();
   if (!text) return { ok: false, reason: 'model-error', message: tried.join(' ; ') || '模型没有返回内容' };
   return { ok: true, text, model: sel.provider + ':' + sel.model };
@@ -1267,6 +1305,50 @@ export function apply(ctx) {
             res.end(JSON.stringify({ ok: false, reason: String(error && error.message) }));
           });
         });
+        return;
+      }
+
+      // Diagnostic: stream one throwaway call and report the raw chunk protocol
+      // (types, finish reason, failure code). Localhost-only. Read-only.
+      if (file === '/llm-probe') {
+        (async () => {
+          const llm = ctx.llm;
+          const sel = ctx.agentDefaultModel && ctx.agentDefaultModel.currentSelection ? ctx.agentDefaultModel.currentSelection() : null;
+          const out = { llm: typeof llm, stream: llm && typeof llm.stream, selection: sel };
+          if (!llm || typeof llm.stream !== 'function' || !sel || !sel.provider) {
+            sendJson(res, cors, 200, { ok: false, reason: 'wiring', ...out });
+            return;
+          }
+          const t0 = Date.now();
+          const seen = [];
+          try {
+            for await (const c of llm.stream({
+              provider: sel.provider,
+              model: sel.model,
+              sessionId: 'dsh-cozy-room:probe',
+              system: '你只回答两个字。',
+              messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }], source: { kind: 'user' } }],
+              temperature: 1,
+                      signal: AbortSignal.timeout(30000),
+            })) {
+              seen.push({
+                type: c && c.type,
+                text: c && typeof c.text === 'string' ? c.text.slice(0, 40) : undefined,
+                reason: c && c.reason,
+                failure: c && c.failure,
+                keys: c && typeof c === 'object' ? Object.keys(c) : null,
+              });
+              if (seen.length > 60) break;
+            }
+          } catch (error) {
+            out.thrown = String((error && (error.code || error.name)) || '') + ': ' + String(error && error.message);
+          }
+          out.ms = Date.now() - t0;
+          out.chunkCount = seen.length;
+          out.chunks = seen.slice(0, 24);
+          out.text = seen.filter((c) => c.type === 'text-delta').map((c) => c.text || '').join('');
+          sendJson(res, cors, 200, { ok: true, ...out });
+        })().catch((error) => sendJson(res, cors, 500, { ok: false, reason: String(error && error.message) }));
         return;
       }
 

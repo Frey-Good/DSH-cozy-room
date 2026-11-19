@@ -1,4 +1,16 @@
-# Changelog
+﻿# Changelog
+
+## 未发布 — 2026-11-19（聊天为什么不回话）
+
+### 修复
+
+- **她的回复一直是罐头台词**：`llm.stream` 传了 `reasoningEffort:'off'`，而百炼的 `deepseek-v4.1-flash` 不支持这个档位，模型在**发出任何网络请求之前**就以 `UNSUPPORTED_REASONING_EFFORT` 失败。插件只读正文、不读流末尾的 `finish`，把「失败」读成「模型没说话」，于是十几条固定台词轮着回（「早…」「这个嘛…」「让我想想怎么回答你。」）。现在不传 `reasoningEffort`（走模型默认档），并统一检查 `finish` 块，把真正的失败码和原因返回给调用方
+- **回复里混进了她的内心独白**：`reasoning-delta` 块也带 `.text`，被当成正文拼进去，每句话前面都挂一段「（她这么晚问我在做什么…）」。现在只取 `text-delta`
+- 模型失败不再伪装成 `empty`：返回值带 `code`（`UNSUPPORTED_REASONING_EFFORT`、`RATE_LIMIT`、`AUTH` 等）
+
+### 测试支持
+
+- 新增 `GET /llm-probe`：直连一次模型，把**原始 chunk 协议**（类型、finish 原因、失败码、耗时）打出来。排查「是模型没说话，还是我没读懂它」只需一次请求
 
 ## 未发布 — 2026-11-19（验收回归修复）
 
