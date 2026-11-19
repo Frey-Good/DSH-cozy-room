@@ -1,0 +1,367 @@
+﻿// 看视频子系统：一条视频从"她去看了"到"两份产物"的全流程。
+//
+//   她自己想看 ──→ 花自己的零花钱（WATCH_COST/条）
+//   你派任务  ──→ 你出钱（她不掏），办完给工钱（wage）→ 出一份「要点 + 推荐」
+//
+// 链路：搜索（匿名 WBI）→ 取元信息 → 取字幕（小号）→ 存原文
+//       → 智谱免费模型整理（给你）→ 她自己的模型写一句（给她）→ 打题材标签
+//
+// 边界：本模块只管数据、模型和钱；房间动画/手机 UI 在 video-pet.js 和 client.js。
+
+import { fetchVideo, parseBv, searchVideos, whoami as biliWhoami } from './bili.js';
+import { createDigest } from './digest.js';
+import { createStore } from './store.js';
+
+/** 她自己看一条要掏多少钱。 */
+export const WATCH_COST = 2;
+/** 她一天最多自己看几条（钱够也不无限看）。 */
+export const MAX_PER_DAY = 6;
+/** 你派任务默认给多少工钱。 */
+export const DEFAULT_WAGE = 15;
+
+function dayKey(ts) {
+  const d = new Date(ts || Date.now());
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function newId(prefix) {
+  return prefix + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+export function createWatch(deps) {
+  const { dir, zhipuChat, herLine, purse } = deps;
+  const store = createStore(dir);
+  const digest = createDigest({ zhipuChat });
+  // 测试用的注入点（生产不传就用真网络）
+  const fetchOne = deps.fetchVideoImpl || fetchVideo;
+  const searchImpl = deps.searchImpl || searchVideos;
+
+  function cookie() {
+    const c = store.readCookie();
+    return c ? c.sessdata : '';
+  }
+
+  function balance() {
+    try { return purse && typeof purse.balance === 'function' ? Number(purse.balance()) || 0 : null; } catch { return null; }
+  }
+
+  async function status() {
+    const c = store.readCookie();
+    let who = { isLogin: false };
+    if (c) {
+      try { who = await biliWhoami(c.sessdata); } catch (e) { who = { ok: false, isLogin: false, reason: String(e && e.message) }; }
+    }
+    const today = dayKey();
+    const todayItems = store.readVideos().filter((v) => v.watchedAt && dayKey(v.watchedAt) === today);
+    return {
+      ok: true,
+      cookie: c
+        ? { configured: true, source: c.source || 'file', uname: who.uname || c.uname || '', mid: who.mid || c.mid || 0, valid: !!who.isLogin, message: who.isLogin ? '' : (who.message || who.reason || '已失效') }
+        : { configured: false },
+      total: store.readVideos().length,
+      today: todayItems.length,
+      maxPerDay: MAX_PER_DAY,
+      balance: balance(),
+      costPerVideo: WATCH_COST,
+      tasks: store.readTasks().length,
+    };
+  }
+
+  async function setCookie(sessdata) {
+    const raw = String(sessdata || '').trim();
+    if (!raw) return { ok: false, reason: 'empty' };
+    const who = await biliWhoami(raw);
+    if (!who.isLogin) {
+      return { ok: false, reason: 'not-logged-in', message: who.message || who.reason || '这个 cookie 没登录成功（可能过期或复制不全）' };
+    }
+    store.writeCookie(raw, who);
+    return { ok: true, uname: who.uname, mid: who.mid };
+  }
+
+  function clearCookie() {
+    return { ok: store.clearCookie() };
+  }
+
+  async function probe(bvInput) {
+    const bv = parseBv(bvInput);
+    if (!bv) return { ok: false, reason: 'bad-bv', message: '没有识别到 BV 号' };
+    const info = await fetchOne(bv, cookie());
+    if (!info.ok) return info;
+    return {
+      ok: true,
+      bv: info.bv,
+      title: info.title,
+      up: info.owner,
+      duration: info.duration,
+      tname: info.tname,
+      desc: info.desc,
+      hasSub: !!info.hasSub,
+      lan: info.lan || '',
+      subReason: info.subReason || '',
+      subChars: (info.text || '').length,
+    };
+  }
+
+  async function search(topic, opts = {}) {
+    const r = await searchVideos(topic, { count: opts.count || 12 });
+    if (!r.ok) return r;
+    const seen = new Set(store.readVideos().map((v) => v.bv));
+    return {
+      ok: true,
+      total: r.total,
+      items: r.items.map((v) => ({ ...v, watched: seen.has(v.bv) })),
+    };
+  }
+
+  /**
+   * 完整看一条。
+   * @param {string} bvInput
+   * @param {{force?:boolean, payer?:'self'|'you', skipHerLine?:boolean, taskId?:string}} opts
+   *   force      不吃"每天几条"的自助额度（你说要看时用）
+   *   payer      self=她掏钱（自己看）；you=你出（派任务）
+   */
+  async function watch(bvInput, opts = {}) {
+    const bv = parseBv(bvInput);
+    if (!bv) return { ok: false, reason: 'bad-bv', message: '没有识别到 BV 号' };
+
+    const payer = opts.payer === 'you' ? 'you' : 'self';
+
+    if (payer === 'self' && !opts.force) {
+      const today = dayKey();
+      const used = store.readVideos().filter((v) => v.watchedAt && dayKey(v.watchedAt) === today && v.payer !== 'you').length;
+      if (used >= MAX_PER_DAY) {
+        return { ok: false, reason: 'daily-budget', message: `今天已经自己看了 ${used} 条，看够了` };
+      }
+    }
+
+    // 先看钱够不够（但**不先扣**：取不到视频就不该花她的钱）
+    if (payer === 'self' && purse && typeof purse.balance === 'function') {
+      const bal = balance();
+      if (bal != null && bal < WATCH_COST) {
+        return { ok: false, reason: 'no-money', message: '零花钱不够了，看不成了', balance: bal };
+      }
+    }
+
+    const info = await fetchOne(bv, cookie());
+    if (!info.ok) return info;
+
+    // 真的看上了才扣钱
+    let charged = null;
+    if (payer === 'self' && purse && typeof purse.spend === 'function') {
+      const spend = purse.spend(WATCH_COST, {
+        reason: '自己看视频',
+        refType: 'video',
+        refId: info.bv,
+        refTitle: String(info.title || '').slice(0, 60),
+      });
+      if (spend && spend.ok === false) {
+        return { ok: false, reason: 'no-money', message: '零花钱不够了，看不成了', balance: spend.balance };
+      }
+      charged = WATCH_COST;
+    }
+
+    const rec = store.add({
+      bv: info.bv,
+      title: info.title,
+      up: info.owner,
+      duration: info.duration,
+      tname: info.tname,
+      desc: info.desc,
+      cover: info.cover,
+      pubdate: info.pubdate,
+      hasSub: !!info.hasSub,
+      lan: info.lan || '',
+      subReason: info.subReason || '',
+      watchedAt: Date.now(),
+      payer,
+      taskId: opts.taskId || '',
+      charged: charged || 0,
+    });
+    if (info.text) store.writeTranscript(rec.id, info.text);
+
+    const d = await digest.digest({
+      title: info.title,
+      up: info.owner,
+      desc: info.desc,
+      text: info.text || '',
+      tname: info.tname,
+    });
+
+    const patch = { digestAt: Date.now() };
+    if (d.ok) {
+      patch.digest = d.digest;
+      patch.digestModel = d.model;
+      patch.topic = d.digest.topic;
+    } else {
+      patch.digestError = d.message || d.reason;
+    }
+
+    if (herLine && !opts.skipHerLine) {
+      try {
+        const line = await herLine({
+          title: info.title,
+          up: info.owner,
+          duration: info.duration,
+          hasSub: !!info.hasSub,
+          digest: d.ok ? d.digest : null,
+        });
+        if (line && line.ok && line.text) {
+          patch.herLine = line.text;
+          patch.herLineAt = Date.now();
+        }
+      } catch (e) {
+        patch.herLineError = String(e && e.message);
+      }
+    }
+
+    const saved = store.patch(rec.id, patch);
+    return {
+      ok: true,
+      video: saved,
+      digest: d.ok ? d.digest : null,
+      digestError: d.ok ? null : (d.message || d.reason),
+      herLine: saved.herLine || '',
+      hasSub: !!info.hasSub,
+      subReason: info.subReason || '',
+      charged: charged || 0,
+      balance: balance(),
+    };
+  }
+
+  async function redigest(id) {
+    const v = store.get(id);
+    if (!v) return { ok: false, reason: 'not-found' };
+    const text = store.readTranscript(id);
+    const d = await digest.digest({ title: v.title, up: v.up, desc: v.desc, text, tname: v.tname });
+    if (!d.ok) return d;
+    const saved = store.patch(id, { digest: d.digest, digestModel: d.model, topic: d.digest.topic, digestAt: Date.now(), digestError: null });
+    return { ok: true, video: saved, digest: d.digest };
+  }
+
+  // ── 任务 ────────────────────────────────────────────────────
+  /**
+   * 你派活：帮我看看「AI做视频」相关的，看 N 条，给我要点 + 推荐，事成给工钱。
+   * 看视频的钱你出，不扣她的零花钱；完成后 wage 进她钱包。
+   */
+  async function runTask(req = {}) {
+    const topic = String(req.topic || '').trim();
+    if (!topic) return { ok: false, reason: 'no-topic', message: '没说要查什么题材' };
+    const count = Math.min(6, Math.max(1, Number(req.count) || 3));
+    const wage = Math.max(0, Math.min(200, Number(req.wage) == null ? DEFAULT_WAGE : Number(req.wage)));
+
+    const task = {
+      id: req.id || newId('t'),
+      topic,
+      count,
+      wage,
+      status: 'running',
+      startedAt: Date.now(),
+      finishedAt: 0,
+      videos: [],
+      report: null,
+      error: null,
+      paid: 0,
+    };
+    const all = store.readTasks();
+    all.unshift(task);
+    store.writeTasks(all);
+
+    const finish = (patch) => {
+      const cur = store.readTasks();
+      const i = cur.findIndex((t) => t.id === task.id);
+      if (i >= 0) { cur[i] = { ...cur[i], ...patch }; store.writeTasks(cur); }
+      return cur[i] || task;
+    };
+
+    try {
+      // 1) 搜一批候选：排除看过的、太短的、太长的
+      const s = await searchImpl(topic, { count: Math.max(count * 4, 12) });
+      if (!s.ok) {
+        finish({ status: 'failed', error: s.message || s.reason, finishedAt: Date.now() });
+        return { ok: false, reason: s.reason, message: s.message, task: finish({}) };
+      }
+      const seen = new Set(store.readVideos().map((v) => v.bv));
+      const picked = s.items
+        .filter((v) => !seen.has(v.bv) && v.duration >= 120 && v.duration <= 5400)
+        .slice(0, count);
+      if (!picked.length) {
+        finish({ status: 'failed', error: '搜到的都被排除（太短/太长/已经看过）', finishedAt: Date.now() });
+        return { ok: false, reason: 'no-candidate', task: finish({}) };
+      }
+      finish({ candidates: picked.map((v) => ({ bv: v.bv, title: v.title, duration: v.duration })) });
+
+      // 2) 一条条看（钱你出）
+      const collected = [];
+      for (const it of picked) {
+        const r = await watch(it.bv, { force: true, payer: 'you', skipHerLine: true, taskId: task.id });
+        if (r.ok && r.video) {
+          collected.push({
+            bv: r.video.bv,
+            title: r.video.title,
+            up: r.video.up,
+            duration: r.video.duration,
+            hasSub: r.video.hasSub,
+            digest: r.digest,
+          });
+          finish({ videos: collected.map((c) => c.bv) });
+        }
+      }
+      if (!collected.length) {
+        finish({ status: 'failed', error: '一条都没取到内容', finishedAt: Date.now() });
+        return { ok: false, reason: 'nothing-collected', task: finish({}) };
+      }
+
+      // 3) 汇总报告
+      const rep = await digest.report(topic, collected);
+      if (!rep.ok) {
+        finish({ status: 'failed', error: rep.message || rep.reason, finishedAt: Date.now() });
+        return { ok: false, reason: rep.reason, message: rep.message, task: finish({}) };
+      }
+
+      // 4) 发工钱（只有真出了报告才给）
+      let paid = 0;
+      if (wage > 0 && purse && typeof purse.earn === 'function') {
+        const r = purse.earn(wage, { reason: '接活：帮 ta 看「' + topic + '」', refType: 'task', refId: task.id, refTitle: topic });
+        if (r && r.ok) paid = wage;
+      }
+
+      const done = finish({
+        status: 'done',
+        report: rep.report,
+        reportModel: rep.model,
+        watched: collected.length,
+        paid,
+        finishedAt: Date.now(),
+      });
+      return { ok: true, task: done, report: rep.report, watched: collected.length, paid, balance: balance() };
+    } catch (e) {
+      finish({ status: 'failed', error: String(e && e.message), finishedAt: Date.now() });
+      return { ok: false, reason: 'task-error', message: String(e && e.message) };
+    }
+  }
+
+  return {
+    store,
+    status,
+    setCookie,
+    clearCookie,
+    probe,
+    search,
+    watch,
+    redigest,
+    runTask,
+    tasks: () => ({ ok: true, tasks: store.readTasks() }),
+    task: (id) => {
+      const t = store.readTasks().find((x) => x.id === id);
+      return t ? { ok: true, task: t } : { ok: false, reason: 'not-found' };
+    },
+    list: () => ({ ok: true, videos: store.list() }),
+    topics: () => ({ ok: true, topics: store.topics() }),
+    get: (id) => {
+      const v = store.get(id);
+      if (!v) return { ok: false, reason: 'not-found' };
+      return { ok: true, video: v, transcript: store.readTranscript(id) };
+    },
+    remove: (id) => ({ ok: store.remove(id) }),
+  };
+}

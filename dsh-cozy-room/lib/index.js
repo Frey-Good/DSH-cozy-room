@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { computeBirth, fallbackSeed, seedPrompt } from './identity.js';
+import { createWatch, MAX_PER_DAY as WATCH_MAX_PER_DAY } from './watch/index.js';
 
 export const name = 'dsh-cozy-room';
 export const inject = ['llm', 'agentDefaultModel'];
@@ -295,6 +296,66 @@ async function chatReply(ctx, body) {
   return { ok: true, text: text.slice(0, 200) };
 }
 
+/** 一次性取一段模型文本：把 provider/超时/finish 检查都收在一处。 */
+async function quickModelText(ctx, { system, user, sessionId, temperature, timeoutMs }) {
+  const llm = ctx.llm;
+  if (!llm || typeof llm.stream !== 'function') return { ok: false, reason: 'llm-missing' };
+  const sel = ctx.agentDefaultModel && ctx.agentDefaultModel.currentSelection ? ctx.agentDefaultModel.currentSelection() : null;
+  if (!sel || !sel.provider || !sel.model) return { ok: false, reason: 'model-missing' };
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs || 60000);
+  const out = [];
+  const state = {};
+  try {
+    for await (const chunk of llm.stream({
+      provider: sel.provider,
+      model: sel.model,
+      sessionId: sessionId || 'dsh-cozy-room:watch',
+      system,
+      messages: [{ role: 'user', content: [{ type: 'text', text: user }], source: { kind: 'user' } }],
+      temperature: temperature == null ? 1 : temperature,
+      signal: ac.signal,
+    })) streamText(chunk, out, state);
+  } catch (error) {
+    return { ok: false, reason: 'generate-error', message: String(error && error.message) };
+  } finally {
+    clearTimeout(timer);
+  }
+  const failed = finishFailure(state);
+  if (failed) return { ok: false, ...failed };
+  const text = out.join('').trim();
+  if (!text) return { ok: false, reason: 'empty' };
+  return { ok: true, text };
+}
+
+/** 她看完一个视频后的那一句：走她自己的模型，保持人格。 */
+async function herVideoLine(ctx, info) {
+  const id = readIdentity() || {};
+  const name = id.name || '小蓝';
+  const d = info.digest;
+  const system = [
+    `你的名字是“${name}”。`,
+    readSelfText() || '',
+    '你刚看完一个视频。用第一人称说 1–2 句，40 字以内。',
+    '可以直接说自己的反应（记住什么、哪儿没想到、想不想再看这个题材），也可以只说一句很短的感受。',
+    '不要复述视频内容，不要写成推荐语或观后感作文，不要用括号和动作描写。',
+    info.hasSub
+      ? ''
+      : '⚠️ 这个视频没有字幕，你只看到标题和简介，没看到画面：只能说从标题想到的，绝对不能编视频里的内容。',
+  ].filter(Boolean).join('\n');
+  const user = [
+    '视频：' + info.title,
+    info.up ? 'UP主：' + info.up : '',
+    info.duration ? '时长：' + Math.round(info.duration / 60) + ' 分钟' : '',
+    d ? '题材：' + d.topic : '',
+    d ? '讲了：' + d.summary : '',
+    d && d.points.length ? '关键点：' + d.points.slice(0, 3).join('；') : '',
+  ].filter(Boolean).join('\n');
+  const r = await quickModelText(ctx, { system, user, sessionId: 'dsh-cozy-room:watch', temperature: 1, timeoutMs: 45000 });
+  if (!r.ok) return r;
+  return { ok: true, text: r.text.slice(0, 120).replace(/\s+/g, '') };
+}
+
 async function reflectSelf(ctx, body) {
   const llm = ctx.llm;
   const sel = ctx.agentDefaultModel && ctx.agentDefaultModel.currentSelection ? ctx.agentDefaultModel.currentSelection() : null;
@@ -463,6 +524,39 @@ function readPurse() {
   return { balance: Number(v.balance) || 0, entries: Array.isArray(v.entries) ? v.entries : [] };
 }
 function writePurse(v) { writeJsonFile(PURSE_FILE, v); }
+
+/** 记账：正数进账、负数花钱，四舍五入到分。 */
+function addPurse(amount, meta) {
+  const v = readPurse();
+  const amt = Math.round(Number(amount) * 100) / 100;
+  v.entries.push({ ts: Date.now(), amount: amt, reason: '', ...meta });
+  v.balance = Math.round((v.balance + amt) * 100) / 100;
+  writePurse(v);
+  return v;
+}
+
+const purseDep = {
+  balance: () => readPurse().balance,
+  spend: (amount, meta) => {
+    const cur = readPurse();
+    if (cur.balance < amount) return { ok: false, reason: 'no-money', balance: cur.balance };
+    const v = addPurse(-Math.abs(amount), meta);
+    return { ok: true, balance: v.balance };
+  },
+  earn: (amount, meta) => {
+    const v = addPurse(Math.abs(amount), meta);
+    return { ok: true, balance: v.balance };
+  },
+  /** 先扣钱后知道标题：把最近那条记账的标题补正，别留空。 */
+  labelLast: (meta) => {
+    const v = readPurse();
+    const last = v.entries[v.entries.length - 1];
+    if (!last) return { ok: false };
+    Object.assign(last, meta || {});
+    writePurse(v);
+    return { ok: true };
+  },
+};
 
 function decodeText(buf) {
   let b = buf;
@@ -813,6 +907,26 @@ function sendJson(res, cors, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
+/** 读一个 JSON 请求体（限长），解析失败给空对象。 */
+function readJsonBody(req, limit, onBody) {
+  let raw = '';
+  let done = false;
+  req.on('data', (c) => {
+    raw += c;
+    if (raw.length > (limit || 20000)) {
+      if (!done) { done = true; onBody({}); }
+      req.destroy();
+    }
+  });
+  req.on('end', () => {
+    if (done) return;
+    done = true;
+    let body = {};
+    try { body = JSON.parse(raw || '{}') || {}; } catch {}
+    onBody(body);
+  });
+}
+
 export function apply(ctx) {
   // One server per process: a reload must not leak the previous listener.
   try {
@@ -831,6 +945,12 @@ export function apply(ctx) {
     }, null, 2));
   } catch {}
   const root = resolveRoot();
+  const watch = createWatch({
+    dir: path.join(DATA_DIR, 'watch'),
+    zhipuChat,
+    herLine: (info) => herVideoLine(ctx, info),
+    purse: purseDep,
+  });
   const preferredPort = Number(process.env.DSH_COZY_ROOM_PORT || DEFAULT_PORT);
 
   if (!root || !fs.existsSync(path.join(root, 'index.html'))) {
@@ -1016,6 +1136,136 @@ export function apply(ctx) {
         writeBooks(next);
         try { fs.rmSync(bookTextFile(id), { force: true }); } catch {}
         sendJson(res, cors, 200, { ok: true });
+        return;
+      }
+
+      // ── 看视频子系统 ───────────────────────────────────────────────
+      // 一条视频 = 元信息 + 字幕原文 + 给你的整理 + 她那句心得 + 题材标签。
+      if (file === '/watch/status' && req.method === 'GET') {
+        watch.status().then((r) => sendJson(res, cors, 200, r)).catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        return;
+      }
+
+      if (file === '/watch/cookie' && req.method === 'POST') {
+        readJsonBody(req, 8000, (body) => {
+          watch.setCookie(body.sessdata || body.cookie || '')
+            .then((r) => sendJson(res, cors, r.ok ? 200 : 400, r))
+            .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        });
+        return;
+      }
+
+      if (file === '/watch/cookie' && req.method === 'DELETE') {
+        sendJson(res, cors, 200, watch.clearCookie());
+        return;
+      }
+
+      if (file === '/watch/probe' && req.method === 'POST') {
+        readJsonBody(req, 8000, (body) => {
+          watch.probe(body.bv || body.url || body.text || '')
+            .then((r) => sendJson(res, cors, r.ok ? 200 : 502, r))
+            .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        });
+        return;
+      }
+
+      if (file === '/watch' && req.method === 'POST') {
+        readJsonBody(req, 8000, (body) => {
+          const payer = body.payer === 'you' ? 'you' : 'self';
+          watch.watch(body.bv || body.url || body.text || '', { force: !!body.force, payer })
+            .then((r) => {
+              if (r.ok && r.video && r.video.herLine) {
+                appendMemories([{
+                  id: 'm_' + r.video.id + '_watch',
+                  ts: Date.now(),
+                  kind: 'event',
+                  text: '看了《' + String(r.video.title || '').slice(0, 40) + '》' + (r.digest ? '（' + r.digest.topic + '）' : '') + '：' + r.video.herLine,
+                  baseImportance: 4,
+                  importance: 6,
+                  mentions: 1,
+                  lastMentioned: Date.now(),
+                  tags: ['看视频', r.digest ? r.digest.topic : '视频'],
+                  source: 'event',
+                }]);
+              }
+              sendJson(res, cors, r.ok ? 200 : 502, r);
+            })
+            .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        });
+        return;
+      }
+
+      if (file === '/watch' && req.method === 'GET') {
+        sendJson(res, cors, 200, watch.list());
+        return;
+      }
+
+      if (file === '/watch/search' && req.method === 'POST') {
+        readJsonBody(req, 4000, (body) => {
+          watch.search(String(body.topic || body.keyword || ''), { count: Number(body.count) || 12 })
+            .then((r) => sendJson(res, cors, r.ok ? 200 : 502, r))
+            .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        });
+        return;
+      }
+
+      // 你派活：帮她看「某个题材」，她看完给你要点 + 推荐，事成给工钱
+      if (file === '/watch/task' && req.method === 'POST') {
+        readJsonBody(req, 8000, (body) => {
+          watch.runTask({
+            topic: String(body.topic || ''),
+            count: Number(body.count) || 3,
+            wage: body.wage == null ? undefined : Number(body.wage),
+          })
+            .then((r) => {
+              if (r.ok && r.task && r.task.report) {
+                appendMemories([{
+                  id: 'm_' + r.task.id + '_task',
+                  ts: Date.now(),
+                  kind: 'event',
+                  text: '帮 ta 看了 ' + (r.watched || 0) + ' 条「' + r.task.topic + '」的视频，挣了 ' + (r.paid || 0) + ' 元',
+                  baseImportance: 6,
+                  importance: 7,
+                  mentions: 1,
+                  lastMentioned: Date.now(),
+                  tags: ['派活', '看视频', r.task.topic],
+                  source: 'event',
+                }]);
+              }
+              sendJson(res, cors, r.ok ? 200 : 502, r);
+            })
+            .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        });
+        return;
+      }
+
+      if (file === '/watch/tasks' && req.method === 'GET') {
+        const id = url.searchParams.get('id');
+        sendJson(res, cors, 200, id ? watch.task(id) : watch.tasks());
+        return;
+      }
+
+      if (file === '/watch/topics' && req.method === 'GET') {
+        sendJson(res, cors, 200, watch.topics());
+        return;
+      }
+
+      if (file === '/watch/redigest' && req.method === 'POST') {
+        readJsonBody(req, 4000, (body) => {
+          watch.redigest(String(body.id || ''))
+            .then((r) => sendJson(res, cors, r.ok ? 200 : 502, r))
+            .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        });
+        return;
+      }
+
+      if (file === '/watch/item' && req.method === 'GET') {
+        sendJson(res, cors, 200, watch.get(url.searchParams.get('id') || ''));
+        return;
+      }
+
+      if (file === '/watch/item' && req.method === 'DELETE') {
+        sendJson(res, cors, 200, watch.remove(url.searchParams.get('id') || ''));
         return;
       }
 

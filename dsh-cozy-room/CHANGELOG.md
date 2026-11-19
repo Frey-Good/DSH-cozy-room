@@ -1,5 +1,48 @@
 ﻿# Changelog
 
+## 未发布 — 2026-11-20（看视频：她自己看 / 替你办事 / 钱）
+
+### 新增：看视频子系统 `lib/watch/`
+
+一条视频的完整链路：搜索 → 元信息 → 字幕 → 存原文 → 整理（给你）→ 一句心得（给她）→ 打题材标签。
+
+- `bili.js` 取数层，**零依赖**
+  - 元信息（`/x/web-interface/view`）匿名可用
+  - **搜索（WBI 签名）匿名可用**：她不需要登录就能自己挑片子；key 缓存 6 小时，遇 -352 风控自动重取
+  - 字幕必须登录：实测排行榜前 6 个热门视频匿名 `subs=0`；小号 `SESSDATA` 存 `watch/bili-cookie.json`（权限 600），只在请求头出现
+- `digest.js` 整理层：免费模型干活
+  - 分块摘要用 `glm-4-flash-250414`（实测 7000 字 / 3.6 秒），定稿用 `glm-4.7-flash`（19.3 秒，带推理，关键点更具体），429 自动退档
+  - 7000 字中文 ≈ 4217 token，20 分钟视频一次吃得下；>12000 字才分段
+  - **没字幕也没简介就拒绝出笔记**，不编
+- `store.js` 存储：`videos.json` / `tasks.json` / `<id>.txt` 原文，原子写（`.tmp` + rename）
+
+### 新增：经济规则
+
+- **她自己想看**：每条扣 `WATCH_COST = 2` 元，一天最多 `MAX_PER_DAY = 6` 条；钱不够就是看不成了，只能来找你要
+- **你派活**：看视频的钱你出（不扣她的）；出完报告才发工钱 `DEFAULT_WAGE = 15` 元，没出报告一分不给
+- 扣钱放在**取到视频之后**：拉不到内容不花她的钱
+- 钱只当作"心理预算"，不是真成本——整理用的是免费额度
+
+### 新增：派活
+
+`POST /watch/task {topic, count, wage}` → 她搜同题材 → 排掉看过的、太短（<2 分钟）、太长（>90 分钟）的 → 一条条看 → 汇总成
+
+```json
+{ "overview": "这批整体讲了什么（要具体到结论和方法）",
+  "picks": [{ "title": "…", "why": "为什么值得看，指向具体内容", "level": "必看|可选|可以不看" }],
+  "caveat": "筛得粗的地方" }
+```
+
+### 路由
+
+`GET /watch/status` · `POST /watch/cookie` · `DELETE /watch/cookie` · `POST /watch/probe`
+`POST /watch/search` · `POST /watch`（`payer`） · `GET /watch` · `GET /watch/topics`
+`POST /watch/task` · `GET /watch/tasks[?id=]` · `GET|DELETE /watch/item`
+
+### 测试
+
+`node TESTING/scripts/watch-smoke.mjs`（离线，43 项）· 加 `--live` 走真智谱与真 B站（45 项）
+覆盖：BV 解析、假 cookie 被拒且不落盘、无字幕拒绝编、超长字幕分段、余额不足不扣钱、替你办事不扣她的钱、工钱到账、搜不到不发工钱
 ## 未发布 — 2026-11-19（聊天为什么不回话）
 
 ### 修复
