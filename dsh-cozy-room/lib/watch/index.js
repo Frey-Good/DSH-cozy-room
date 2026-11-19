@@ -185,6 +185,8 @@ export function createWatch(deps) {
       desc: info.desc,
       text: info.text || '',
       tname: info.tname,
+      // 已有的题材大类，让她尽量归类而不是每条起一个新名字
+      existingKeys: store.topics().map((t) => t.topic),
     });
 
     const patch = { digestAt: Date.now() };
@@ -192,6 +194,7 @@ export function createWatch(deps) {
       patch.digest = d.digest;
       patch.digestModel = d.model;
       patch.topic = d.digest.topic;
+      patch.topicKey = d.digest.topicKey || d.digest.topic;
     } else {
       patch.digestError = d.message || d.reason;
     }
@@ -234,7 +237,7 @@ export function createWatch(deps) {
     const text = store.readTranscript(id);
     const d = await digest.digest({ title: v.title, up: v.up, desc: v.desc, text, tname: v.tname });
     if (!d.ok) return d;
-    const saved = store.patch(id, { digest: d.digest, digestModel: d.model, topic: d.digest.topic, digestAt: Date.now(), digestError: null });
+    const saved = store.patch(id, { digest: d.digest, digestModel: d.model, topic: d.digest.topic, topicKey: d.digest.topicKey || d.digest.topic, digestAt: Date.now(), digestError: null });
     return { ok: true, video: saved, digest: d.digest };
   }
 

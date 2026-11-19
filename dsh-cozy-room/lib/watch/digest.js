@@ -14,11 +14,15 @@ const CHUNK = 6000;
 
 const DIGEST_SYSTEM = [
   '你是内容整理助手。只输出一个 JSON 对象，不要任何额外文字。',
-  '格式：{"topic":"题材标签，2–8个字","summary":"3句话概述这个视频讲了什么","points":["关键点1","关键点2","关键点3","关键点4"],"audience":"适合谁看，20字内","verdict":"值不值得看，20字内"}',
+  '格式：{"topic":"题材标签，2–8个字","topic_key":"归到下面已有类目里的一个，或起一个新类目（2–6个字）","summary":"3句话概述这个视频讲了什么","points":["关键点1","关键点2","关键点3","关键点4"],"audience":"适合谁看，20字内","verdict":"值不值得看，20字内"}',
   '要求：',
   '- 只根据给你的字幕/简介写，不要补充你没看到的内容，不要抬举也不要贬低。',
   '- 关键点要带具体的东西（数字、结论、方法名），不要写“讲解了某某”这种空话。',
   '- 字幕可能有语音识别错误，遇到明显错字按上下文理解，不要指出来。',
+  '- topic 是这一条的具体说法，topic_key 是它所在的**大类**：宁可粗不要细。',
+  '  比如「AI动画制作教程」「AI视频制作流程」都归到「AI做视频」；',
+  '  「小房间布置」「宿舍收纳整理」都归到「房间布置」。',
+  '- 如果下面给了已有类目表，优先复用表里的一个（一字不改），实在没有合适的才起新的。',
 ].join('\n');
 
 const BRIEF_SYSTEM = [
@@ -59,15 +63,16 @@ function splitChunks(text, size) {
   return parts;
 }
 
-function validDigest(v) {
+function validDigest(v, fallbackKey) {
   if (!v || typeof v !== 'object') return null;
   const topic = String(v.topic || '').trim().slice(0, 12);
+  const topicKey = (String(v.topic_key || '').trim().slice(0, 10) || String(fallbackKey || topic).slice(0, 10));
   const summary = String(v.summary || '').trim().slice(0, 500);
   const points = Array.isArray(v.points) ? v.points.map((p) => String(p).trim()).filter(Boolean).slice(0, 6) : [];
   const audience = String(v.audience || '').trim().slice(0, 40);
   const verdict = String(v.verdict || '').trim().slice(0, 40);
   if (!topic || !summary || points.length < 2) return null;
-  return { topic, summary, points, audience, verdict };
+  return { topic, topicKey, summary, points, audience, verdict };
 }
 
 /**
@@ -84,7 +89,7 @@ export function createDigest(deps) {
   }
 
   /** 长视频：先分段出要点，再用聪明模型汇总。短字幕直接一次成稿。 */
-  async function digest({ title, up, desc, text, tname }) {
+  async function digest({ title, up, desc, text, tname, existingKeys }) {
     const body = String(text || '').trim();
     const hasText = body.length >= 80;
     if (!hasText && !desc) {
@@ -115,7 +120,9 @@ export function createDigest(deps) {
       up ? 'UP主：' + String(up) : '',
       tname ? '分区：' + String(tname) : '',
     ].filter(Boolean).join('\n');
-    const user = head + '\n\n' + material;
+    const keys = Array.isArray(existingKeys) ? existingKeys.filter(Boolean).slice(0, 40) : [];
+    const keyLine = keys.length ? '\n已有类目表（优先复用）：' + keys.join('、') + '\n' : '';
+    const user = head + keyLine + '\n' + material;
 
     // 定稿先用聪明模型；它 429 就退到快模型
     for (const model of [SMART, FAST]) {

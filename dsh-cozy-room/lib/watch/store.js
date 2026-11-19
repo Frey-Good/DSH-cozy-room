@@ -114,7 +114,7 @@ export function createStore(dir) {
     topics() {
       const map = new Map();
       for (const v of readVideos()) {
-        const t = (v.topic || (v.digest && v.digest.topic) || '未整理').trim() || '未整理';
+        const t = (v.topicKey || v.topic || (v.digest && (v.digest.topicKey || v.digest.topic)) || '未整理').trim() || '未整理';
         if (!map.has(t)) map.set(t, []);
         map.get(t).push({
           id: v.id,
