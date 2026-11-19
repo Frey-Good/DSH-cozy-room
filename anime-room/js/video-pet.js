@@ -135,6 +135,33 @@
     var resleepTimer = null;
     var extAmbient = [];
 
+    // ---------------------------------------------------------------- 刷视频
+    // 刷视频不是「站着不动看手机」：躺着刷、坐起来刷、换个地方刷，才是刷视频的样子。
+    // 所以这里是一条**路线**，每一站是（位置 + 姿势 + 待多久），到点就换下一站。
+    //
+    // 换位置靠场景里已有的淡出淡入（0.22 秒）——不会瞬移闪一下。
+    // `bridge` 是过渡动作（比如「躺到坐」），放得下就播，放不下就跳过。
+    // 素材缺了就自动跳过那一站，不会卡死，所以可以先把新动作陆续加进来。
+    var WATCH_ROUTE = [
+      { file: '自制-躺刷手机.webm', where: 'bed', lying: true, dwell: [120, 200], label: '床上躺着刷' },
+      { file: '自制-看手机-A.webm', where: 'home', move: true, dwell: [80, 140], label: '地上蹲着刷' },
+      { file: '自制-看手机-D.webm', where: 'desk', dwell: [70, 120], label: '桌前趴着刷' },
+      { file: '自制-看手机-A.webm', where: 'home', move: true, dwell: [60, 110], label: '换个角落刷' },
+      // 下面两站等新素材：文件不在就自动跳过
+      { file: '自制-坐床刷手机.webm', where: 'bed', lying: false, dwell: [90, 150], label: '坐起来刷', bridge: '自制-躺到坐.webm' },
+      { file: '自制-沙发刷手机.webm', where: 'home', dwell: [90, 150], label: '窝沙发上刷' },
+    ];
+    var watchOn = false;
+    var watchRoute = [];
+    var watchStep = -1;
+    var watchTimer = null;
+    var watchUntil = 0;
+    var watchBroken = {};       // 404 过的素材，别再试
+    var watchMeta = {};         // 片段 key → 路线下标，用来定位坏掉的素材
+    var lastWatchEnd = 0;
+    var watchStopWhy = '';
+    var autoWatch = true;       // 她自己也会想起来刷一会儿
+
     function makeVideo(src) {
       var v = document.createElement('video');
       v.muted = true;
@@ -294,7 +321,10 @@
         plane.visible = true;
       }
       v.onerror = function () {
-        if (current === key) goto('idle');
+        if (current !== key) return;
+        // 刷视频路线上缺素材（还没做出来的动作）→ 跳过这一站，别把她甩回发呆
+        if (watchOn && watchMeta[key] != null) { watchHandleBroken(key); return; }
+        goto('idle');
       };
       v.loop = c.loop;
       try { v.currentTime = 0; } catch (e) { /* not seekable yet */ }
@@ -391,6 +421,123 @@
       fadeDir = -1;
     }
 
+    // ------------------------------------------------------- 刷视频的循环
+    function watchUrlOf(file) { return 'assets/webm/' + encodeURIComponent(file); }
+
+    function watchRegister(step, i) {
+      var key = 'watch' + i;
+      if (clips[key]) return key;
+      if (!step || !step.file || watchBroken[step.file]) return null;
+      registerClip(key, makeVideo(watchUrlOf(step.file)), {
+        where: step.where || 'home',
+        lying: !!step.lying,
+        loop: true,
+      });
+      watchMeta[key] = i;
+      return key;
+    }
+
+    function watchRegisterBridge(step, i) {
+      var key = 'watchbridge' + i;
+      if (clips[key]) return key;
+      if (!step.bridge || watchBroken[step.bridge]) return null;
+      registerClip(key, makeVideo(watchUrlOf(step.bridge)), {
+        where: step.where || 'home',
+        lying: !!step.lying,
+        next: 'watch' + i,
+      });
+      watchMeta[key] = i;
+      return key;
+    }
+
+    function watchArm(step) {
+      clearTimeout(watchTimer);
+      var d = Array.isArray(step.dwell) ? step.dwell : [90, 150];
+      var lo = Math.max(15, Number(d[0]) || 90);
+      var hi = Math.max(lo, Number(d[1]) || lo + 40);
+      var ms = (lo + Math.random() * (hi - lo)) * 1000;
+      var left = watchUntil - Date.now();
+      if (left > 0 && ms > left) ms = Math.max(12000, left);
+      watchTimer = setTimeout(function () {
+        watchTimer = null;
+        if (!watchOn) return;
+        watchStep = (watchStep + 1) % watchRoute.length;
+        watchEnterStep(0);
+      }, Math.max(12000, ms));
+    }
+
+    function watchEnterStep(skipped) {
+      if (!watchOn) return;
+      if (!watchRoute.length) { stopWatchCycle('no-route'); return; }
+      if (skipped > watchRoute.length) { stopWatchCycle('all-broken'); return; } // 素材全缺
+      var step = watchRoute[watchStep];
+      if (!step) { stopWatchCycle('bad-step'); return; }
+
+      // 换地方：地板位置重新挑一个，淡出淡入遮住这一跳
+      if (step.where === 'home' && step.move && nextHome) home = nextHome();
+
+      var bridge = watchRegisterBridge(step, watchStep);
+      if (bridge) {
+        goto(bridge);
+        watchArm(step);
+        return;
+      }
+      var key = watchRegister(step, watchStep);
+      if (!key) {
+        watchStep = (watchStep + 1) % watchRoute.length;
+        watchEnterStep(skipped + 1);
+        return;
+      }
+      goto(key);
+      watchArm(step);
+    }
+
+    function watchHandleBroken(key) {
+      var i = watchMeta[key];
+      if (typeof i === 'number' && watchRoute[i]) watchBroken[watchRoute[i].file] = true;
+      watchStep = (watchStep + 1) % Math.max(1, watchRoute.length);
+      watchEnterStep(1);
+    }
+
+    function startWatchCycle(opts) {
+      opts = opts || {};
+      if (watchOn) return false;
+      if (sleeping || reading) return false;
+      cancelResleep();
+      stopWorkCycle();
+      watchOn = true;
+      watchRoute = Array.isArray(opts.route) && opts.route.length ? opts.route : WATCH_ROUTE;
+      watchStep = -1;
+      var minMs = Math.max(60000, Number(opts.minMs) || 6 * 60 * 1000);
+      var maxMs = Math.min(90 * 60 * 1000, Math.max(minMs, Number(opts.maxMs) || 22 * 60 * 1000));
+      watchUntil = Date.now() + maxMs;
+      manualUntil = Math.min(watchUntil, Date.now() + minMs);
+      moveAfterClip = false;
+      actionsAtSpot = 0;
+      watchStep = 0;
+      watchEnterStep(0);
+      return true;
+    }
+
+    function stopWatchCycle(why) {
+      if (!watchOn) return false;
+      watchStopWhy = why || 'unknown';
+      watchOn = false;
+      watchStep = -1;
+      lastWatchEnd = Date.now();
+      clearTimeout(watchTimer);
+      watchTimer = null;
+      // 刷完了：该睡就睡，该干活就回去敲，别僵在最后一个刷手机姿势上
+      if (sleeping || reading) return true;
+      if (working) {
+        goto(workClip());
+        if (!workTimer) startWorkCycle();
+        return true;
+      }
+      goto('idle');
+      return true;
+    }
+
     if (nextHome) home = nextHome();
     applyPose('home', false);
     // Resume the sleep that was interrupted by a page refresh (up to 9h).
@@ -423,6 +570,7 @@
 
     function goSleep(direct) {
       cancelResleep();
+      stopWatchCycle('sleep');
       if (PR.roomlife && !PR.roomlife.canSleep()) {
         try { PR.roomlife.tidyBed(); } catch (e) {}
       }
@@ -478,6 +626,13 @@
       setWorkState: function (st) {
         if (Date.now() < manualUntil) return;
         if (reading) return;
+        // 正在刷视频：状态记下来，但不打断她——看视频时显示器上的「干活」只是后台事实。
+        // 刷完（stopWatchCycle）如果还在干活，自己会接着敲。
+        if (watchOn) {
+          workState = st || 'idle';
+          working = workState !== 'idle';
+          return;
+        }
         cancelResleep();
         // A relaxed cycle of work poses instead of one frozen loop.
         if (st === 'success' || st === 'error') stopWorkCycle();
@@ -544,6 +699,7 @@
       },
       startRead: function () {
         if (reading) return false;
+        stopWatchCycle('read');
         sleeping = false;
         reading = true;
         readUntil = Date.now() + 30 * 60 * 1000;  // never read forever
@@ -560,6 +716,31 @@
         return true;
       },
       isReading: function () { return !!reading; },
+      // 刷视频：位置 + 姿势按路线轮播（躺在床上刷累了就坐起来，或者换个地方）
+      startWatchCycle: function (opts) { return startWatchCycle(opts); },
+      stopWatchCycle: function () { return stopWatchCycle(); },
+      isWatching: function () { return !!watchOn; },
+      getWatchSpot: function () {
+        var s = watchRoute[watchStep];
+        return watchOn && s ? (s.label || '') : '';
+      },
+      setWatchRoute: function (list) {
+        if (!Array.isArray(list) || !list.length) return false;
+        WATCH_ROUTE = list.slice();
+        return true;
+      },
+      setAutoWatch: function (on) { autoWatch = !!on; return autoWatch; },
+      getWatchDebug: function () {
+        return {
+          on: !!watchOn,
+          why: watchStopWhy,
+          step: watchStep,
+          spot: (watchRoute[watchStep] || {}).label || '',
+          route: watchRoute.length,
+          until: watchUntil,
+          broken: Object.keys(watchBroken),
+        };
+      },
       // Test hooks (E04): the 30-minute cap lives in a closure otherwise, so the
       // acceptance suite could not verify it without waiting half an hour.
       getReadUntil: function () { return readUntil || 0; },
@@ -744,12 +925,27 @@
           if (clips.readEnd) goto('readEnd');
         }
 
-        if (!pending && fadeDir === 0 && current === 'idle' && !sleeping && !reading && !working && Date.now() > manualUntil) {
+        // 刷视频：到点收工；万一某站的片子把状态带回 idle，就接着下一站
+        if (watchOn) {
+          if (Date.now() > watchUntil) {
+            stopWatchCycle('timeout');
+          } else if (!pending && fadeDir === 0 && current === 'idle' && !sleeping) {
+            watchStep = (watchStep + 1) % Math.max(1, watchRoute.length);
+            watchEnterStep(1);
+          }
+        }
+
+        if (!watchOn && !pending && fadeDir === 0 && current === 'idle' && !sleeping && !reading && !working && Date.now() > manualUntil) {
           ambientClock += dt;
           if (ambientClock > ambientWait) {
             ambientClock = 0;
             ambientWait = (8 + Math.random() * 8) * paceScale;
-            startAmbient();
+            // 她也需要自己想起来刷会儿视频，不是只有被派活时才看
+            if (autoWatch && Date.now() - lastWatchEnd > 8 * 60 * 1000 && Math.random() < 0.22) {
+              if (!startWatchCycle({ minMs: 120000, maxMs: 300000 })) startAmbient();
+            } else {
+              startAmbient();
+            }
           }
         }
       },

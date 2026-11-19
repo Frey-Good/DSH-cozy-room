@@ -1,4 +1,4 @@
-﻿// 看视频子系统：一条视频从"她去看了"到"两份产物"的全流程。
+// 看视频子系统：一条视频从"她去看了"到"两份产物"的全流程。
 //
 //   她自己想看 ──→ 花自己的零花钱（WATCH_COST/条）
 //   你派任务  ──→ 你出钱（她不掏），办完给工钱（wage）→ 出一份「要点 + 推荐」
@@ -15,7 +15,7 @@ import { createStore } from './store.js';
 /** 她自己看一条要掏多少钱。 */
 export const WATCH_COST = 2;
 /** 她一天最多自己看几条（钱够也不无限看）。 */
-export const MAX_PER_DAY = 6;
+export const MAX_PER_DAY = 25;
 /** 你派任务默认给多少工钱。 */
 export const DEFAULT_WAGE = 15;
 
@@ -120,7 +120,7 @@ export function createWatch(deps) {
    *   force      不吃"每天几条"的自助额度（你说要看时用）
    *   payer      self=她掏钱（自己看）；you=你出（派任务）
    */
-  async function watch(bvInput, opts = {}) {
+  async function watchInner(bvInput, opts = {}) {
     const bv = parseBv(bvInput);
     if (!bv) return { ok: false, reason: 'bad-bv', message: '没有识别到 BV 号' };
 
@@ -343,6 +343,30 @@ export function createWatch(deps) {
     }
   }
 
+  // 「她现在正在看视频」这个事实要能传给房间，房间里好切到刷视频的动作。
+  // 用计数而不是布尔，因为自己看和替他办事可能同时进行。
+  let busyCount = 0;
+  let lastBusy = false;
+  function notifyBusy(kind) {
+    const now = busyCount > 0;
+    if (now === lastBusy) return;
+    lastBusy = now;
+    if (typeof deps.onBusy === 'function') {
+      try { deps.onBusy(now, { kind: kind || '', count: busyCount }); } catch (e) { /* 房间那头出问题不影响看视频 */ }
+    }
+  }
+  async function watch(bvInput, opts = {}) {
+    busyCount += 1;
+    notifyBusy(opts && opts.taskId ? 'task' : 'watch');
+    try {
+      return await watchInner(bvInput, opts);
+    } finally {
+      busyCount -= 1;
+      notifyBusy();
+    }
+  }
+  function isBusy() { return busyCount > 0; }
+
   return {
     store,
     status,
@@ -351,6 +375,7 @@ export function createWatch(deps) {
     probe,
     search,
     watch,
+    isBusy,
     redigest,
     runTask,
     tasks: () => ({ ok: true, tasks: store.readTasks() }),

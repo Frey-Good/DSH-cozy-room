@@ -945,11 +945,18 @@ export function apply(ctx) {
     }, null, 2));
   } catch {}
   const root = resolveRoot();
+  // 房间里要能显示「她正在刷视频」——所以看视频开始/结束都记下来，客户端轮询到了就告诉房间。
+  const watchLive = { busy: false, kind: '', since: 0 };
   const watch = createWatch({
     dir: path.join(DATA_DIR, 'watch'),
     zhipuChat,
     herLine: (info) => herVideoLine(ctx, info),
     purse: purseDep,
+    onBusy: (busy, meta) => {
+      watchLive.busy = !!busy;
+      watchLive.kind = (meta && meta.kind) || '';
+      watchLive.since = busy ? Date.now() : 0;
+    },
   });
   const preferredPort = Number(process.env.DSH_COZY_ROOM_PORT || DEFAULT_PORT);
 
@@ -1157,6 +1164,17 @@ export function apply(ctx) {
 
       if (file === '/watch/cookie' && req.method === 'DELETE') {
         sendJson(res, cors, 200, watch.clearCookie());
+        return;
+      }
+
+      // 轻量：房间每几十秒问一次「她现在是不是在看视频」，不能带网络请求
+      if (file === '/watch/live' && req.method === 'GET') {
+        sendJson(res, cors, 200, {
+          ok: true,
+          busy: !!watchLive.busy,
+          kind: watchLive.kind || '',
+          since: watchLive.since || 0,
+        });
         return;
       }
 

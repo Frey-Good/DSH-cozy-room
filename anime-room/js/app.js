@@ -1076,7 +1076,10 @@
 
     var hour = new Date().getHours();
     var isNight = state.settings.nightSleep && (hour >= 23 || hour < 7);
-    if (!ch.tp && !ch.sleeping && !state.working && now - ch.idleSince > (isNight ? 120000 : 600000)) {
+    // 正在刷视频不算发呆：不能刷着刷着自己睡着了
+    var watchingVideos = !!(ch.obj.isWatching && ch.obj.isWatching());
+    if (watchingVideos) ch.idleSince = now;
+    if (!ch.tp && !ch.sleeping && !watchingVideos && !state.working && now - ch.idleSince > (isNight ? 120000 : 600000)) {
       ch.sleeping = true;
       ch.yawnAt = now;
       ch.obj.play('sleep');
@@ -2108,6 +2111,19 @@
       else if (!e.data.on && state.char.obj.stopRead) state.char.obj.stopRead();
       return;
     }
+    // 她开始/结束刷视频：换地方、换姿势轮播（躺在床上刷累了就坐起来）
+    if (e.data.type === 'cozy-room-watching') {
+      if (!state.char || !state.char.obj) return;
+      if (e.data.on && state.char.obj.startWatchCycle) {
+        state.char.obj.startWatchCycle({
+          minMs: Math.max(60000, Number(e.data.minMs) || 120000),
+          maxMs: Math.min(90 * 60 * 1000, Number(e.data.maxMs) || 900000),
+        });
+      } else if (!e.data.on && state.char.obj.stopWatchCycle) {
+        state.char.obj.stopWatchCycle();
+      }
+      return;
+    }
     if (e.data.type === 'cozy-room-say') {
       if (!state.char || !state.char.obj.playExtra) return;
       // Acknowledge first so the phone never invents a reply while she ignores it.
@@ -2277,6 +2293,18 @@
     debugSetNight: function (v) { state.night = !!v; world.setNight(!!v); updateNightButton(); },
     debugPet: function () { petCharacter(); },
     debugPlayExtra: function (id) { return state.char && state.char.obj.playExtra ? state.char.obj.playExtra(id) : false; },
+    // 刷视频：外面（插件 / 手机上点「看视频」）说她开始看了，房间就进刷视频状态
+    debugWatch: function (on, opts) {
+      if (!state.char || !state.char.obj) return false;
+      if (on) return state.char.obj.startWatchCycle ? state.char.obj.startWatchCycle(opts || { minMs: 120000, maxMs: 900000 }) : false;
+      return state.char.obj.stopWatchCycle ? state.char.obj.stopWatchCycle() : false;
+    },
+    isWatching: function () { return !!(state.char && state.char.obj && state.char.obj.isWatching && state.char.obj.isWatching()); },
+    getWatchSpot: function () { return state.char && state.char.obj && state.char.obj.getWatchSpot ? state.char.obj.getWatchSpot() : ''; },
+    setAutoWatch: function (on) { return state.char && state.char.obj && state.char.obj.setAutoWatch ? state.char.obj.setAutoWatch(on) : false; },
+    // 验收用：换一条路线（比如把每站压到 15 秒，一次看完循环）
+    debugWatchRoute: function (list) { return state.char && state.char.obj && state.char.obj.setWatchRoute ? state.char.obj.setWatchRoute(list) : false; },
+    watchDebug: function () { return state.char && state.char.obj && state.char.obj.getWatchDebug ? state.char.obj.getWatchDebug() : null; },
     // E04: the 30-minute reading cap is a closure inside video-pet.js, so expose it.
     getReadUntil: function () { return state.char && state.char.obj.getReadUntil ? state.char.obj.getReadUntil() : 0; },
     debugSetReadUntil: function (ms) { return state.char && state.char.obj.debugSetReadUntil ? state.char.obj.debugSetReadUntil(ms) : 0; },

@@ -1,4 +1,4 @@
-;(() => {
+﻿;(() => {
   window.__ModuleLoader__.load({
     id: 'dsh-cozy-room',
     factory: (require) => {
@@ -270,6 +270,7 @@
         frame.addEventListener('load', function () {
           postSettings();
           postPresence(!out);
+          if (watchingNow) postRoomWatching(watchingNow);
           postAnchor();
           [400, 1500].forEach(function (ms) { setTimeout(postAnchor, ms); });
           // The room may still be building its character when the first presence
@@ -2560,6 +2561,41 @@
               frame.contentWindow.postMessage({ type: 'cozy-room-read', on: !!on }, roomOrigin || '*');
             }
           } catch (error) {}
+        }
+
+        // ---------------------------------------------- 她正在看视频 → 房间里刷视频
+        // 只看「有没有在看」这一件事（不跟播放进度），房间那头自己轮播动作。
+        let watchingNow = null;
+        function postRoomWatching(on) {
+          try {
+            if (frame && frame.contentWindow) {
+              frame.contentWindow.postMessage(
+                { type: 'cozy-room-watching', on: !!on, minMs: 120000, maxMs: 900000 },
+                roomOrigin || '*'
+              );
+            }
+          } catch (error) {}
+        }
+        async function pollWatchLive() {
+          if (document.hidden) return;
+          try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 4000);
+            const res = await fetch(BASE + '/watch/live', { signal: ctrl.signal, cache: 'no-store' });
+            clearTimeout(timer);
+            if (!res.ok) return;
+            const data = await res.json();
+            const busy = !!(data && data.busy);
+            if (busy === watchingNow) return;
+            watchingNow = busy;
+            postRoomWatching(busy);
+          } catch (error) {}
+        }
+        if (!window.__cozyWatchLiveTimer) {
+          window.__cozyWatchLiveTimer = setInterval(() => {
+            try { pollWatchLive(); } catch (error) {}
+          }, 20000);
+          setTimeout(() => { try { pollWatchLive(); } catch (error) {} }, 3000);
         }
 
         let readSessionTimer = 0;
