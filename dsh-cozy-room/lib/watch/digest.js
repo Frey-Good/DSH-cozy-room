@@ -135,14 +135,38 @@ export function createDigest(deps) {
 
   // 汇总成一份"我看完了，这是要点和推荐"的报告
   const REPORT_SYSTEM = [
-    '你在帮人筛视频。给了一组已经看过的视频（每条有标题、UP、时长、题材、概述、关键点）。',
+    '你在帮人筛视频。给你一组已经看过的视频（每条有标题、UP、时长、题材、概述、关键点）。',
     '只输出一个 JSON 对象，不要额外文字。格式：',
-    '{"overview":"这一批视频整体在讲什么，3–5 句话，要具体到结论和方法，不要写套话","picks":[{"title":"视频标题","why":"为什么值得看/或者不值得看，一句话","level":"必看|可选|可以不看"}],"caveat":""}',
-    '要求：',
-    '- picks 覆盖给到的每一条，顺序按你推荐的优先级。',
-    '- why 要指向具体内容（哪个数字、哪个方法、哪一段），不写“内容详实”这种空话。',
-    '- 如果某条视频没字幕、只有标题和简介，level 不要给"必看"，并在 caveat 里说明筛得粗。',
+    '{"overview":"这一批的共同结论 + 彼此的分歧，3–4 句","plan":["第一步先看哪条、为什么","第二步再看哪条、为什么"],',
+    ' "picks":[{"title":"视频标题","why":"一句话：这条具体给了什么（点名工具/方法/数字），或者为什么可以不看","level":"必看|可选|可以不看"}],"caveat":""}',
+    '',
+    '硬性要求，违反任何一条都算不合格：',
+    '1. overview 不许写"涵盖了…多个方面""适合不同层次的观众"这类概括。要写出这一批的共同结论是什么、哪条跟哪条冲突。',
+    '2. 每条 why 必须至少出现一个**只可能来自字幕的具体东西**：工具名、方法名、参数、帧率、时长数字、具体的失败案例。',
+    '   反例（不合格）："全面介绍了原理和技巧，适合想要系统学习的观众"。',
+    '   正例（合格）："把 Clip 格式的 style log 怎么写讲到了字段级，还给了 J-cut 的对齐点"。',
+    '3. level 必须拉开：除非确实并列，否则不要全部给"必看"。三条都好就必须说清"新手只看第一条就够，后两条是进阶"。',
+    '4. plan 写看片顺序（最多 3 步），每步一句话说清为什么是这个顺序，要能直接照做。',
+    '5. 若某条只有标题和简介、没有字幕，它的 level 不许是"必看"，并在 caveat 里说明哪些结论没验证过。',
+    '6. 不许编不在材料里的内容。材料没有的就说没有。',
   ].join('\n');
+
+  // why 里必须带上来自字幕的具体物，否则重试一次
+  function whyIsSpecific(why, item) {
+    const w = String(why || '');
+    if (w.length < 12) return false;
+    const d = item.digest || {};
+    const hay = [d.summary || '', (d.points || []).join(' '), d.topic || ''].join(' ');
+    // 拉丁词/数字（工具名、帧率、数字）出现在 why 里，且材料里也有 = 具体
+    const tokens = w.match(/[A-Za-z][A-Za-z0-9+.\-]{1,}|[0-9]+(\.[0-9]+)?/g) || [];
+    if (tokens.some((t) => t.length >= 2 && hay.toLowerCase().includes(t.toLowerCase()))) return true;
+    // 中文专有说法：why 和材料共有的 3 字以上片段
+    for (let i = 0; i + 3 <= w.length; i += 1) {
+      const seg = w.slice(i, i + 3);
+      if (/^[\u4e00-\u9fa5]{3}$/.test(seg) && hay.includes(seg)) return true;
+    }
+    return false;
+  }
 
   async function report(topic, items) {
     const list = Array.isArray(items) ? items.filter(Boolean) : [];
@@ -162,29 +186,50 @@ export function createDigest(deps) {
       .join('\n\n');
 
     const user = `这次要找的题材：${topic}\n\n看过的视频：\n${body}`;
+    let lastReject = '';
     for (const model of [SMART, FAST]) {
-      const r = await call(REPORT_SYSTEM, user, model, 180000);
-      if (!r.ok) continue;
-      const v = parseJson(r.text);
-      if (v && typeof v === 'object' && v.overview && Array.isArray(v.picks) && v.picks.length) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const prompt = attempt === 0 ? user : `${user}\n\n上一次你不合格：${lastReject}\n重新写，why 里必须有材料中的工具名/方法名/数字。`;
+        const r = await call(REPORT_SYSTEM, prompt, model, 180000);
+        if (!r.ok) break;
+        const v = parseJson(r.text);
+        if (!v || typeof v !== 'object' || !v.overview || !Array.isArray(v.picks) || !v.picks.length) {
+          lastReject = '输出不是约定的 JSON 结构。';
+          continue;
+        }
+        // 把 picks 的标题对回原视频，才能验证"具体"
+        const byTitle = new Map(list.map((x) => [String(x.title).slice(0, 40), x]));
+        const picks = v.picks.slice(0, 12).map((p) => {
+          const t = String(p.title || '').slice(0, 200);
+          const src = byTitle.get(t.slice(0, 40)) || list.find((x) => t.includes(String(x.title).slice(0, 20))) || null;
+          return {
+            title: t,
+            why: String(p.why || '').slice(0, 300),
+            level: ['必看', '可选', '可以不看'].includes(p.level) ? p.level : '可选',
+            specific: src ? whyIsSpecific(p.why, src) : false,
+          };
+        });
+        const vague = picks.filter((p) => !p.specific && String(p.why || '').length > 0);
+        if (vague.length) {
+          lastReject = `这几条的 why 太笼统、没说到具体东西：${vague.map((p) => p.title).slice(0, 3).join('、')}`;
+          continue; // 再试一次
+        }
         return {
           ok: true,
           report: {
             topic: String(topic || ''),
             overview: String(v.overview).slice(0, 1200),
-            picks: v.picks.slice(0, 12).map((p) => ({
-              title: String(p.title || '').slice(0, 120),
-              why: String(p.why || '').slice(0, 300),
-              level: ['必看', '可选', '可以不看'].includes(p.level) ? p.level : '可选',
-            })),
-            caveat: String(v.caveat || '').slice(0, 300),
+            plan: Array.isArray(v.plan) ? v.plan.slice(0, 4).map((s) => String(s).slice(0, 200)) : [],
+            picks: picks.map(({ specific, ...p }) => p),
+            caveat: String(v.caveat || '').slice(0, 400),
             anyNoSub: list.some((x) => !x.hasSub),
           },
           model,
         };
       }
+      // 换快模型前，SMART 已经试过两遍
     }
-    return { ok: false, reason: 'bad-report', message: '汇总输出不是有效 JSON（已拒绝写入假报告）' };
+    return { ok: false, reason: 'bad-report', message: '汇总两次都不够具体（已拒绝写入空话报告）' };
   }
 
   return { digest, report, FAST, SMART };
