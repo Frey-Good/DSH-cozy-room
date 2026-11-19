@@ -367,6 +367,78 @@ export function createWatch(deps) {
   }
   function isBusy() { return busyCount > 0; }
 
+  // ── 聊天里直接派活 ────────────────────────────────────────────
+  // 「看个 AI做视频 题材的」「帮我看看房间布置相关的」「去看3条 收纳」
+  // 一律先回一句确认（说清几条、多少工钱），ta 说「去吧」才真跑，避免一句闲聊就扣钱。
+  const CONFIRM_RE = /^(行|好的?|去吧?|去|可以|嗯+|对|没问题|开始吧?|就这么办|gogogo?|好呀|走走走)[。！!~～.…]*$/;
+  let pendingAsk = null; // {topic,count,wage,at}
+
+  function parseAsk(text) {
+    const raw = String(text || '').trim();
+    if (!raw || raw.length > 60) return null;
+    if (!/看|刷/.test(raw)) return null;
+    // 必须像"派活"：带 个/点/些/几条 这类量词，或"相关/题材"这种指向
+    const isAsk = /看(个|点|些|一下)|看\s*\d+\s*条|刷(一|个|点|些|下)|帮我看看|帮忙看看|看.{0,8}相关|看.{0,8}题材/.test(raw);
+    if (!isAsk) return null;
+    if (/看(书|小说|漫画|电影)|看书/.test(raw)) return null;
+    let s = raw.replace(/^(那|就)?(你)?(帮我|帮忙)?(去|来)?/, '');
+    s = s.replace(/^(看看|看个|看点|看些|看|刷刷|刷个|刷一下|刷|找点|找些)/, '');
+    const countM = s.match(/(\d+)\s*条/);
+    const count = countM ? Math.min(6, Math.max(1, Number(countM[1]))) : 3;
+    const wageM = s.match(/(?:工钱|给|掏|花)\s*(\d+)\s*(?:块|元|块钱)?/);
+    const wage = wageM ? Math.min(200, Math.max(0, Number(wageM[1]))) : DEFAULT_WAGE;
+    let topic = s
+      .replace(/(\d+)\s*条/g, '')
+      .replace(/(?:工钱|给|掏|花)\s*\d+\s*(?:块|元|块钱)?/g, '')
+      .replace(/(这个)?(题材|类型|方向|领域|相关|方面)的?(视频)?/g, '')
+      // 只有「X的视频」这种泛指的尾巴才剪掉；「AI做视频」里的视频是题材本身，不能动
+      .replace(/(?:的|\s)+(视频|片子|内容)$/g, '')
+      .replace(/[，,。！!？?~～、\s]+$/g, '')
+      .replace(/^(的|看看|一下)+/, '')
+      .trim();
+    if (topic.length < 2 || topic.length > 20) return null;
+    // "这个/那个/东西" 这类指代不是题材，宁可交回闲聊让她反问
+    if (/^(这个|那个|这|那|一下|点|些|视频|片子|东西|啥|什么|几个)$/.test(topic)) return null;
+    return { topic, count, wage };
+  }
+
+  /**
+   * 聊天钩子。返回 {handled:true,...} 表示这句话我已经处理了，不用再走闲聊模型。
+   * - 说"看个X的" → 回确认（不扣钱）
+   * - 上一句在等确认，这句是"去吧/行" → 真去跑，跑完给报告
+   * - 其他 → 交回正常聊天
+   */
+  function chatHook(text) {
+    const t = String(text || '').trim();
+    const now = Date.now();
+    if (pendingAsk && now - pendingAsk.at > 3 * 60 * 1000) pendingAsk = null;
+
+    if (pendingAsk && CONFIRM_RE.test(t)) {
+      const ask = pendingAsk;
+      pendingAsk = null;
+      if (isBusy()) return { handled: true, text: '我手上还在看，等这一批看完就去。' };
+      runTask({ topic: ask.topic, count: ask.count, wage: ask.wage })
+        .catch((e) => deps.logger?.warn?.(String(e && e.message)));
+      return {
+        handled: true,
+        started: true,
+        ask,
+        text: '好，我去看「' + ask.topic + '」，看 ' + ask.count + ' 条，看完给你要点和推荐。',
+      };
+    }
+
+    const parsed = parseAsk(t);
+    if (!parsed) return { handled: false };
+    pendingAsk = { ...parsed, at: now };
+    const wageBit = parsed.wage > 0 ? '、工钱 ' + parsed.wage : '、不给工钱';
+    return {
+      handled: true,
+      ask: parsed,
+      text: '要我去看「' + parsed.topic + '」呀？看 ' + parsed.count + ' 条' + wageBit + '（看片的花销你出）。'
+        + '说「去吧」我就去。',
+    };
+  }
+
   return {
     store,
     status,
@@ -376,6 +448,8 @@ export function createWatch(deps) {
     search,
     watch,
     isBusy,
+    parseAsk,
+    chatHook,
     redigest,
     runTask,
     tasks: () => ({ ok: true, tasks: store.readTasks() }),

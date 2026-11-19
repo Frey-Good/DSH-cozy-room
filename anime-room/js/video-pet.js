@@ -731,6 +731,7 @@
       },
       setAutoWatch: function (on) { autoWatch = !!on; return autoWatch; },
       getWatchDebug: function () {
+        var c = clips[current];
         return {
           on: !!watchOn,
           why: watchStopWhy,
@@ -739,6 +740,19 @@
           route: watchRoute.length,
           until: watchUntil,
           broken: Object.keys(watchBroken),
+          // 排查用：淡入淡出停在哪儿、正在放的是哪一段、素材有没有读进来
+          current: current,
+          pos: pos,
+          fade: fadeDir,
+          pending: pending,
+          ready: c && c.video ? c.video.readyState : -1,
+          err: c && c.video ? !!c.video.error : false,
+          // 场里到底画在哪儿（排查「状态说在床上、画面里人在书桌」这类错位）
+          visible: plane.visible,
+          groupPos: [Number(group.position.x.toFixed(2)), Number(group.position.y.toFixed(2)), Number(group.position.z.toFixed(2))],
+          planeRotY: Number(plane.rotation.y.toFixed(3)),
+          opacity: Number(plane.material.opacity.toFixed(2)),
+          mapIsCurrent: !!(c && plane.material.map === c.texture),
         };
       },
       // Test hooks (E04): the 30-minute cap lives in a closure otherwise, so the

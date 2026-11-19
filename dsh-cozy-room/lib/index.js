@@ -1626,6 +1626,17 @@ export function apply(ctx) {
         req.on('end', () => {
           let body = {};
           try { body = JSON.parse(raw || '{}'); } catch (e) {}
+          // 「看个 XX 题材的」这类派活指令先拦住：先回确认，ta 说「去吧」才真去跑。
+          try {
+            const hooked = watch.chatHook(body.text);
+            if (hooked && hooked.handled) {
+              res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify({ ok: true, ...hooked }));
+              return;
+            }
+          } catch (error) {
+            ctx.logger?.warn?.('[dsh-cozy-room] watch chatHook: ' + String(error && error.message));
+          }
           chatReply(ctx, body)
             .then((result) => {
               if (res.writableEnded || res.headersSent) return;

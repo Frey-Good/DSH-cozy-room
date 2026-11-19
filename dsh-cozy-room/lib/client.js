@@ -1,4 +1,4 @@
-﻿;(() => {
+;(() => {
   window.__ModuleLoader__.load({
     id: 'dsh-cozy-room',
     factory: (require) => {
@@ -2252,6 +2252,26 @@
           '.dsh-phone-bal span{color:#8a93a3;font-size:12px}',
           '.dsh-phone-amt{display:flex;align-items:center;gap:6px;margin:8px 0}',
           '.dsh-phone-amt input{width:64px;height:30px;border:1px solid #ddd;border-radius:6px;padding:0 8px;font:13px inherit}',
+          // 视频页：她自己去刷 / 你派活 / 看过的
+          '.dsh-phone-tabs{flex:none;display:flex;gap:6px;padding:8px 10px 6px;background:#ededed}',
+          '.dsh-phone-tab{flex:1;height:30px;border:1px solid #dfe3e8;background:#fff;border-radius:15px;font:12px inherit;color:#57606a;cursor:pointer;padding:0}',
+          '.dsh-phone-tab.on{background:#07c160;border-color:#07c160;color:#fff;font-weight:600}',
+          '.dsh-phone-stat{display:flex;gap:6px;flex-wrap:wrap;font-size:11px;color:#8a93a3;margin-bottom:8px}',
+          '.dsh-phone-stat span{background:#fff;border-radius:6px;padding:4px 7px}',
+          '.dsh-phone-stat span b{color:#1a1a1a;font-weight:600}',
+          '.dsh-phone-chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px}',
+          '.dsh-phone-chip{padding:4px 9px;border:1px solid #d8e5dc;background:#f4fbf6;color:#2b7a4b;border-radius:12px;font:11px inherit;cursor:pointer}',
+          '.dsh-phone-form{display:flex;gap:6px;align-items:center;flex-wrap:wrap}',
+          '.dsh-phone-form input,.dsh-phone-form select{height:32px;border:1px solid #ddd;border-radius:6px;padding:0 8px;font:13px inherit;background:#fff}',
+          '.dsh-phone-form input[name="topic"]{flex:1;min-width:120px}',
+          '.dsh-phone-form input[type="number"]{width:58px}',
+          '.dsh-phone-form label{font-size:11px;color:#8a93a3}',
+          '.dsh-phone-lvl{font-size:10px;padding:1px 5px;border-radius:4px;background:#eef2f6;color:#57606a;margin-left:4px}',
+          '.dsh-phone-lvl.must{background:#e8f6ee;color:#2b7a4b}',
+          '.dsh-phone-lvl.skip{background:#f3f0ec;color:#8a7a68}',
+          '.dsh-phone-task{display:flex;align-items:center;gap:6px;font-size:12px;color:#333;padding:6px 0;border-bottom:1px dashed #eee}',
+          '.dsh-phone-task:last-child{border-bottom:0}',
+          '.dsh-phone-task em{font-style:normal;color:#9a9a9a;font-size:11px}',
         ].join('');
         document.head.appendChild(phoneStyle);
 
@@ -2681,111 +2701,316 @@
         }
         function showBooks() { showBookShelf(); }
 
-        // ---- videos
-        async function loadVideos() {
-          showStudyPage('videos');
-          setStudyTitle('视频');
-          const body = phoneEl && phoneEl.querySelector('[data-role="videos-body"]');
-          clearBody(body); showTip(body, '加载中…');
-          const r = await studyApi('/videos');
-          if (!r.data.ok) { showTip(body, '加载失败：' + (r.data.message || r.status)); return; }
-          studyState.videos = r.data.videos || [];
-          renderVideos();
+// ---- 视频：她自己刷 / 你派活 / 看过的
+        const watchTabs = [['assign', '派活'], ['topics', '题材'], ['seen', '看过']];
+        const watchUi = { tab: 'assign', status: null, topics: [], tasks: [], seen: [], open: '', poll: 0, msg: '' };
+
+        function watchBody() { return phoneEl && phoneEl.querySelector('[data-role="videos-body"]'); }
+
+        function renderWatchTabs() {
+          const host = phoneEl && phoneEl.querySelector('[data-role="videos-tabs"]');
+          if (!host) return;
+          host.innerHTML = '';
+          watchTabs.forEach(function (t) {
+            const b = document.createElement('button');
+            b.className = 'dsh-phone-tab' + (watchUi.tab === t[0] ? ' on' : '');
+            b.textContent = t[1];
+            b.addEventListener('click', function () {
+              watchUi.tab = t[0];
+              watchUi.open = '';
+              renderWatchTabs();
+              renderWatch();
+            });
+            host.appendChild(b);
+          });
         }
-        function renderVideos() {
-          const body = phoneEl && phoneEl.querySelector('[data-role="videos-body"]');
-          if (!body) return;
-          body.innerHTML = '';
-          if (!studyState.videos.length) {
-            showTip(body, '还没有看过的视频。点右上「＋补录」粘一条 B 站链接。');
+
+        async function loadWatch() {
+          const body = watchBody();
+          if (body && !watchUi.status) { clearBody(body); showTip(body, '加载中…'); }
+          const rs = await Promise.all([
+            studyApi('/watch/status'), studyApi('/watch/topics'), studyApi('/watch/tasks'), studyApi('/watch'),
+          ]);
+          if (rs[0].data.ok) watchUi.status = rs[0].data;
+          if (rs[1].data.ok) watchUi.topics = rs[1].data.topics || [];
+          if (rs[2].data.ok) watchUi.tasks = rs[2].data.tasks || [];
+          if (rs[3].data.ok) { watchUi.seen = rs[3].data.videos || []; studyState.videos = watchUi.seen; }
+          renderWatch();
+        }
+
+        function watchStatBar(host) {
+          const s = watchUi.status || {};
+          const c = s.cookie || {};
+          const bar = document.createElement('div');
+          bar.className = 'dsh-phone-stat';
+          bar.innerHTML = '<span>今天 <b>' + (s.today || 0) + '</b>/' + (s.maxPerDay || 25) + ' 条</span>' +
+            '<span>零花钱 <b>¥' + (s.balance == null ? '?' : s.balance) + '</b></span>' +
+            '<span>自己看每条 <b>' + (s.costPerVideo == null ? 2 : s.costPerVideo) + '</b> 元</span>' +
+            '<span>B站 ' + (c.configured ? (c.valid ? '已登录 ' + esc(c.uname || '') : '登录已失效') : '未配置') + '</span>';
+          host.appendChild(bar);
+          if (c.configured && c.valid) return;
+          const t = document.createElement('div');
+          t.className = 'dsh-phone-tip';
+          t.style.textAlign = 'left';
+          t.textContent = c.configured
+            ? ('Cookie 失效了：' + (c.message || '') + '。粘一个新的 SESSDATA 进来。')
+            : '还没配 B 站 Cookie。只读（不评论不点赞），粘 SESSDATA 才能自己搜片。';
+          host.appendChild(t);
+          const acts = document.createElement('div');
+          acts.className = 'dsh-phone-acts';
+          acts.innerHTML = '<button data-w="cookie">设置 Cookie</button>';
+          acts.addEventListener('click', function (e) {
+            if (e.target.closest('[data-w="cookie"]')) setWatchCookie();
+          });
+          host.appendChild(acts);
+        }
+
+        async function setWatchCookie() {
+          const v = window.prompt('粘贴 B 站 SESSDATA（只要这个值，不是整条 Cookie）：');
+          if (!v) return;
+          const r = await studyPost('/watch/cookie', { sessdata: v });
+          watchUi.msg = r.data.ok
+            ? ('好了，已登录 ' + (r.data.uname || ''))
+            : ('失败：' + (r.data.message || r.data.reason || r.status));
+          await loadWatch();
+        }
+
+        function renderAssignTab(host) {
+          watchStatBar(host);
+          const running = watchUi.tasks.find(function (t) { return t.status === 'running'; });
+          const card = document.createElement('div');
+          card.className = 'dsh-phone-card';
+          card.innerHTML = '<b>派活</b><small style="color:#9a9a9a">她去看，看完给你要点 + 推荐；事成给工钱</small>' +
+            '<div class="dsh-phone-chips" data-role="chips"></div>' +
+            '<div class="dsh-phone-form">' +
+            '<input name="topic" placeholder="题材，比如「AI 做视频」" maxlength="30">' +
+            '<label>看</label><select name="count"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select><label>条</label>' +
+            '<label>工钱</label><input name="wage" type="number" min="0" max="200" value="15">' +
+            '<button data-w="go">让她去</button>' +
+            '</div>';
+          host.appendChild(card);
+          const chips = card.querySelector('[data-role="chips"]');
+          watchUi.topics.slice(0, 6).forEach(function (t) {
+            const b = document.createElement('button');
+            b.className = 'dsh-phone-chip';
+            b.textContent = t.topic + ' · ' + t.count;
+            b.addEventListener('click', function () { card.querySelector('input[name="topic"]').value = t.topic; });
+            chips.appendChild(b);
+          });
+          const go = card.querySelector('[data-w="go"]');
+          if (running) { go.disabled = true; go.textContent = '她在看…'; }
+          go.addEventListener('click', function () {
+            const topic = String(card.querySelector('input[name="topic"]').value || '').trim();
+            if (!topic) { window.alert('先写个题材。'); return; }
+            const count = Number(card.querySelector('select[name="count"]').value) || 3;
+            const wage = Number(card.querySelector('input[name="wage"]').value) || 0;
+            startWatchTask(topic, count, wage);
+          });
+          if (watchUi.msg) {
+            const m = document.createElement('div');
+            m.className = 'dsh-phone-note';
+            m.textContent = watchUi.msg;
+            host.appendChild(m);
+          }
+          if (watchUi.tasks.length) {
+            const h = document.createElement('div');
+            h.className = 'dsh-phone-day';
+            h.textContent = '最近的活';
+            host.appendChild(h);
+            watchUi.tasks.slice(0, 6).forEach(function (t) { host.appendChild(watchTaskRow(t)); });
+            const newest = watchUi.tasks[0];
+            if (newest && newest.report && watchUi.open !== 'hide:' + newest.id) renderWatchReport(host, newest);
+          }
+        }
+
+        function watchTaskRow(t) {
+          const row = document.createElement('div');
+          row.className = 'dsh-phone-card';
+          const st = { running: '在看…', done: '看完了', failed: '没成' }[t.status] || t.status;
+          const when = t.startedAt ? dayLabel(t.startedAt) + ' ' + fmtPhoneTime(t.startedAt) : '';
+          row.innerHTML = '<div class="dsh-phone-rowline"><div class="dsh-phone-grow"><b>' + esc(t.topic) + ' · ' + (t.count || 0) + ' 条</b>' +
+            '<small>' + esc(st) + (t.paid ? ' · 已给 ¥' + t.paid : '') + (t.error ? ' · ' + esc(String(t.error).slice(0, 40)) : '') + '</small></div></div>' +
+            '<small style="color:#9a9a9a">' + esc(when) + '</small>';
+          return row;
+        }
+
+        function renderWatchReport(host, t) {
+          const rep = t.report || {};
+          const head = document.createElement('div');
+          head.className = 'dsh-phone-card';
+          let html = '<b>' + esc(t.topic) + ' 看完了</b><small style="color:#9a9a9a">' +
+            (t.watched || t.count || 0) + ' 条 · 工钱 ¥' + (t.paid || 0) + '</small>';
+          if (rep.overview) html += '<p style="font-size:12px;color:#333;margin:8px 0 0;line-height:1.55">' + esc(rep.overview) + '</p>';
+          if (Array.isArray(rep.plan) && rep.plan.length) {
+            html += '<p style="font-size:11px;color:#8a93a3;margin:10px 0 2px">看片顺序</p>';
+            rep.plan.forEach(function (s, i) {
+              html += '<p style="font-size:12px;color:#444;margin:2px 0">' + (i + 1) + '. ' + esc(s) + '</p>';
+            });
+          }
+          head.innerHTML = html;
+          host.appendChild(head);
+          (rep.picks || []).forEach(function (p) {
+            const c = document.createElement('div');
+            c.className = 'dsh-phone-card';
+            const lvl = String(p.level || '');
+            const cls = lvl.indexOf('必看') >= 0 ? 'must' : (lvl.indexOf('不') >= 0 ? 'skip' : '');
+            c.innerHTML = '<b>' + esc(p.title || '') + (lvl ? '<span class="dsh-phone-lvl ' + cls + '">' + esc(lvl) + '</span>' : '') + '</b>' +
+              '<p style="font-size:12px;color:#444;margin:6px 0 0;line-height:1.5">' + esc(p.why || '') + '</p>';
+            host.appendChild(c);
+          });
+          if (rep.caveat) {
+            const c = document.createElement('div');
+            c.className = 'dsh-phone-note';
+            c.textContent = '注意：' + rep.caveat;
+            host.appendChild(c);
+          }
+        }
+
+        async function startWatchTask(topic, count, wage) {
+          watchUi.msg = '她去看「' + topic + '」了，看完会给你要点和推荐。';
+          watchUi.open = '';
+          renderWatch();
+          // 服务端是同步跑完整个任务的，所以这里不等返回值，先轮询任务表看进度
+          const p = studyPost('/watch/task', { topic: topic, count: count, wage: wage });
+          clearInterval(watchUi.poll);
+          watchUi.poll = setInterval(async function () {
+            const r = await studyApi('/watch/tasks');
+            if (r.data.ok) {
+              watchUi.tasks = r.data.tasks || [];
+              renderWatch();
+              const head = watchUi.tasks[0];
+              if (head && head.topic === topic && head.status !== 'running') {
+                clearInterval(watchUi.poll);
+                watchUi.poll = 0;
+              }
+            }
+          }, 3000);
+          const res = await p;
+          clearInterval(watchUi.poll);
+          watchUi.poll = 0;
+          watchUi.msg = res.data.ok
+            ? ('看完了 ' + (res.data.watched || 0) + ' 条' + (res.data.paid ? '，给了 ' + res.data.paid + ' 元工钱' : '') + '。')
+            : ('没成：' + (res.data.message || res.data.reason || res.status));
+          await loadWatch();
+        }
+
+        function renderTopicsTab(host) {
+          if (!watchUi.topics.length) {
+            showTip(host, '还没有按题材归过片。让她看几条，或者在上面派个活。');
             return;
           }
-          let lastDay = '';
-          studyState.videos.forEach(function (v) {
-            const day = dayLabel(v.watchedAt || Date.now());
-            if (day !== lastDay) {
+          watchUi.topics.forEach(function (t) {
+            const open = watchUi.open === 'topic:' + t.topic;
+            const card = document.createElement('div');
+            card.className = 'dsh-phone-card';
+            card.innerHTML = '<div class="dsh-phone-rowline"><div class="dsh-phone-grow"><b>' + esc(t.topic) + '</b>' +
+              '<small>' + (t.count || 0) + ' 条' + (t.latest ? ' · ' + dayLabel(t.latest) : '') + '</small></div>' +
+              '<span style="font-size:12px;color:#9a9a9a">' + (open ? '▾' : '▸') + '</span></div>';
+            card.addEventListener('click', function () {
+              watchUi.open = open ? '' : 'topic:' + t.topic;
+              renderWatch();
+            });
+            host.appendChild(card);
+            if (!open) return;
+            (t.items || []).forEach(function (v) {
+              const row = document.createElement('div');
+              row.className = 'dsh-phone-card';
+              row.style.marginLeft = '10px';
+              row.innerHTML = '<b>' + esc(v.title || v.bv) + '</b><small>' + esc(v.up || 'UP 未知') +
+                (v.duration ? ' · ' + Math.round(v.duration / 60) + ' 分钟' : '') + '</small>' +
+                (v.verdict ? '<p style="font-size:11px;color:#57606a;margin:4px 0 0">' + esc(v.verdict) + '</p>' : '');
+              row.addEventListener('click', function () { openWatchItem(v.id); });
+              host.appendChild(row);
+            });
+          });
+        }
+
+        async function openWatchItem(id) {
+          const host = watchBody();
+          if (!host) return;
+          clearBody(host);
+          showTip(host, '打开…');
+          const r = await studyApi('/watch/item?id=' + encodeURIComponent(id));
+          clearBody(host);
+          if (!r.data.ok) { showTip(host, '打不开这条：' + (r.data.reason || r.status)); return; }
+          const v = r.data.video || {};
+          const d = v.digest || null;
+          const card = document.createElement('div');
+          card.className = 'dsh-phone-card';
+          let html = '<b>' + esc(v.title || v.bv) + '</b><small>' + esc(v.up || 'UP 未知') +
+            (v.duration ? ' · ' + Math.round(v.duration / 60) + ' 分钟' : '') + '</small>';
+          if (d) {
+            if (d.topic) html += '<p style="font-size:11px;color:#8a93a3;margin:6px 0 0">题材：' + esc(d.topic) + '</p>';
+            if (d.summary) html += '<p style="font-size:12px;color:#333;margin:6px 0 0;line-height:1.55">' + esc(d.summary) + '</p>';
+            (d.points || []).forEach(function (p, i) {
+              html += '<p style="font-size:12px;margin:3px 0">' + (i + 1) + '. ' + esc(p) + '</p>';
+            });
+            if (d.verdict) html += '<p style="font-size:12px;color:#57606a;margin-top:6px">判断：' + esc(d.verdict) + '</p>';
+          } else {
+            html += '<p style="font-size:12px;color:#9a9a9a;margin-top:6px">还没整理（没字幕的话只能看简介）。</p>';
+          }
+          if (v.herLine) html += '<p style="font-size:12px;color:#2b7a4b;margin-top:8px">她说：' + esc(v.herLine) + '</p>';
+          if (v.url || v.bv) {
+            html += '<p><a class="dsh-phone-link" href="' + esc(v.url || ('https://www.bilibili.com/video/' + v.bv)) +
+              '" target="_blank" rel="noreferrer">在 B 站打开</a></p>';
+          }
+          card.innerHTML = html;
+          host.appendChild(card);
+          const back = document.createElement('div');
+          back.className = 'dsh-phone-acts';
+          back.innerHTML = '<button class="ghost">‹ 返回</button>';
+          back.addEventListener('click', function () { renderWatch(); });
+          host.appendChild(back);
+        }
+
+        function renderSeenTab(host) {
+          if (!watchUi.seen.length) { showTip(host, '还没看过。'); return; }
+          let last = '';
+          watchUi.seen.forEach(function (v) {
+            const day = dayLabel(v.watchedAt || v.addedAt || Date.now());
+            if (day !== last) {
               const d = document.createElement('div');
               d.className = 'dsh-phone-day';
               d.textContent = day;
-              body.appendChild(d);
-              lastDay = day;
+              host.appendChild(d);
+              last = day;
             }
+            const d = v.digest || null;
+            const topic = v.topicKey || v.topic || (d && (d.topicKey || d.topic)) || '';
             const card = document.createElement('div');
             card.className = 'dsh-phone-card';
-            const summary = v.notes && v.notes.thought ? v.notes.thought : (v.notes && v.notes.points ? v.notes.points[0] : '（还没有心得）');
-            card.innerHTML = '<b>' + esc(v.title || v.id) + '</b><small style="color:#9a9a9a">' + esc(v.up || 'UP 未知') + ' · ' + fmtPhoneTime(v.watchedAt || Date.now()) + '</small>' +
-              '<p style="font-size:12px;color:#444;margin:6px 0 0">' + esc(String(summary).slice(0, 60)) + '</p>' +
-              (v.notes ? '<p style="font-size:11px;color:#9a9a9a;margin:4px 0 0">已写心得 · ' + (v.notes.hasTranscript ? '有字幕' : '没字幕，只能看简介') + '</p>' : '');
-            card.addEventListener('click', function () { openVideo(v.id); });
-            body.appendChild(card);
+            card.innerHTML = '<b>' + esc(v.title || v.bv) + '</b><small>' + esc(v.up || 'UP 未知') +
+              (topic ? ' · ' + esc(topic) : '') + ' · ' + fmtPhoneTime(v.watchedAt || v.addedAt || Date.now()) + '</small>' +
+              (d && d.summary ? '<p style="font-size:12px;color:#444;margin:6px 0 0">' + esc(String(d.summary).slice(0, 60)) + '</p>' : '');
+            card.addEventListener('click', function () { openWatchItem(v.id); });
+            host.appendChild(card);
           });
         }
-        async function openVideo(id) {
-          const v = studyState.videos.find(function (x) { return x.id === id; });
-          if (!v) return;
-          studyState.video = v;
-          renderVideo();
+
+        function renderWatch() {
+          const host = watchBody();
+          if (!host) return;
+          clearBody(host);
+          setStudyTitle('视频');
+          if (watchUi.tab === 'assign') renderAssignTab(host);
+          else if (watchUi.tab === 'topics') renderTopicsTab(host);
+          else renderSeenTab(host);
         }
-        function renderVideo() {
-          const body = phoneEl && phoneEl.querySelector('[data-role="videos-body"]');
-          const v = studyState.video;
-          if (!body || !v) return;
-          body.innerHTML = '';
-          const card = document.createElement('div');
-          card.className = 'dsh-phone-card';
-          let html = '<b>' + esc(v.title || v.id) + '</b><small style="color:#9a9a9a">' + esc(v.up || 'UP 未知') + ' · ' + dayLabel(v.watchedAt || Date.now()) + '</small>' +
-            '<p><a class="dsh-phone-link" href="' + esc(v.url) + '" target="_blank" rel="noreferrer">' + esc(v.url) + '</a></p>';
-          if (v.notes) {
-            html += '<p style="font-size:11px;color:#9a9a9a">' + (v.notes.hasTranscript ? '有字幕' : '没字幕，只能看简介') + '</p>';
-            (v.notes.points || []).forEach(function (p, i) { html += '<p style="font-size:12px;margin:4px 0">' + (i + 1) + '. ' + esc(p) + '</p>'; });
-            html += '<p style="font-size:12px;color:#444;margin-top:8px">' + esc(v.notes.thought) + '</p>';
-          } else {
-            html += '<div class="dsh-phone-acts"><button data-vd="notes">让她写心得</button></div>';
-          }
-          card.innerHTML = html;
-          card.addEventListener('click', function (e) {
-            if (e.target.closest('[data-vd="notes"]')) genVideoNotes();
-          });
-          body.appendChild(card);
-          if (v.notes) {
-            const m = document.createElement('div');
-            m.className = 'dsh-phone-card';
-            giveMoneyUI(m, 'video', v.id, v.title);
-            body.appendChild(m);
-          }
-          const back = document.createElement('div');
-          back.className = 'dsh-phone-acts';
-          back.innerHTML = '<button class="ghost" data-vd="back">‹ 返回列表</button>';
-          back.addEventListener('click', function () { studyState.video = null; renderVideos(); });
-          body.appendChild(back);
-        }
-        async function genVideoNotes() {
-          const v = studyState.video;
-          if (!v) return;
-          setStudyTitle('她在看这条视频…');
-          const r = await studyPost('/videos/' + encodeURIComponent(v.id) + '/notes', { studyModel: studyState.studyModel });
-          if (!r.data.ok) {
-            setStudyTitle('写心得失败');
-            showTip(phoneEl && phoneEl.querySelector('[data-role="videos-body"]'), '失败：' + (r.data.message || r.status) + '（没写假心得）');
-            setTimeout(function () { setStudyTitle('视频'); }, 2400);
-            return;
-          }
-          v.notes = r.data.notes;
-          setStudyTitle('写好了');
-          renderVideo();
-          setTimeout(function () { setStudyTitle('视频'); }, 1400);
-        }
+
         function manualVideo() {
           const url = window.prompt('粘贴 B 站视频链接（含 BV 号）：');
           if (!url) return;
           const title = window.prompt('标题（可不填，直接确定用 BV 号）：') || '';
           const up = window.prompt('UP 主（可不填）：') || '';
-          studyPost('/videos/add', { url: url, title: title, up: up }).then(function (r) {
-            if (!r.data.ok) { setStudyTitle('补录失败'); setTimeout(function () { setStudyTitle('视频'); }, 1800); return; }
-            loadVideos();
-          });
+          studyPost('/videos/add', { url: url, title: title, up: up }).then(function () { loadWatch(); });
         }
-        function showVideos() { loadVideos(); }
+
+        function showVideos() {
+          showStudyPage('videos');
+          setStudyTitle('视频');
+          renderWatchTabs();
+          loadWatch();
+        }
 
         // ---- purse
         async function loadPurse() {
@@ -2874,7 +3099,8 @@
             '<div class="dsh-phone-scroll" data-role="books-body"></div>' +
             '</div>' +
             '<div class="dsh-phone-page hidden" data-page="videos">' +
-            '<div class="dsh-phone-pagebar"><button class="ghost" data-act="videos-refresh">↻ 刷新</button><span class="dsh-phone-grow" data-role="videos-title"><b>看过的视频</b></span><button data-act="videos-add">＋补录</button></div>' +
+            '<div class="dsh-phone-pagebar"><button class="ghost" data-act="videos-refresh">↻ 刷新</button><span class="dsh-phone-grow" data-role="videos-title"><b>视频</b></span><button data-act="videos-add">＋补录</button></div>' +
+            '<div class="dsh-phone-tabs" data-role="videos-tabs"></div>' +
             '<div class="dsh-phone-scroll" data-role="videos-body"></div>' +
             '</div>' +
             '<div class="dsh-phone-page hidden" data-page="purse">' +
@@ -2908,7 +3134,7 @@
               const act = b.getAttribute('data-act');
               if (act === 'books-home') showBookShelf();
               else if (act === 'books-upload') pickBookFile();
-              else if (act === 'videos-refresh') loadVideos();
+              else if (act === 'videos-refresh') loadWatch();
               else if (act === 'videos-add') manualVideo();
               else if (act === 'purse-refresh') loadPurse();
             });
