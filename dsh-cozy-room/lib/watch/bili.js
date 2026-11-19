@@ -68,21 +68,40 @@ export async function videoInfo(bv, cookie) {
   };
 }
 
-/** 字幕清单：需要登录，否则一定空。 */
+/**
+ * 字幕清单：需要登录，否则一定空。
+ *
+ * 2026-11-20 实测：`x/player/v2` 登录后虽然返回 8 条字幕，但 subtitle_url 全是空串；
+ * 带 wbi 签名的 `x/player/wbi/v2` 才给真地址（auth_key 只有几十秒有效期，取到就得马上拿正文）。
+ * 而字幕文件本身（aisubtitle.hdslb.com）不用 cookie——auth_key 就是凭证。
+ */
 export async function subtitleList(bv, cid, cookie) {
-  const url = 'https://api.bilibili.com/x/player/v2?bvid=' + encodeURIComponent(bv) + '&cid=' + encodeURIComponent(cid);
-  const r = await getJson(url, cookie);
+  const mixin = await wbiKeys(false);
+  let url = 'https://api.bilibili.com/x/player/wbi/v2?bvid=' + encodeURIComponent(bv) + '&cid=' + encodeURIComponent(cid);
+  if (mixin) url += '&' + signQuery({ bvid: bv, cid }, mixin);
+  let r = await getJson(url, cookie);
+  // 签名过期 → 重取 key 再来一次
+  if (r.ok && (r.json.code === -403 || r.json.code === -352)) {
+    const fresh = await wbiKeys(true);
+    if (fresh) {
+      r = await getJson('https://api.bilibili.com/x/player/wbi/v2?bvid=' + encodeURIComponent(bv) + '&cid=' + encodeURIComponent(cid) + '&' + signQuery({ bvid: bv, cid }, fresh), cookie);
+    }
+  }
   if (!r.ok) return { ok: false, reason: r.reason };
   if (r.json.code !== 0) return { ok: false, reason: 'player-' + r.json.code, message: r.json.message || '' };
   const subs = r.json.data?.subtitle?.subtitles || [];
+  const withUrl = subs.filter((s) => s.subtitle_url);
   return {
     ok: true,
-    loggedIn: !!(cookie && subs.length),
+    loggedIn: !!cookie,
     subtitles: subs.map((s) => ({
       lan: s.lan || '',
       lanDoc: s.lan_doc || '',
       url: s.subtitle_url ? (s.subtitle_url.startsWith('//') ? 'https:' + s.subtitle_url : s.subtitle_url) : '',
     })),
+    usable: withUrl.length,
+    // 登录了但一个地址都没有 = 这期视频没开 AI 字幕
+    reason: withUrl.length ? '' : (cookie ? 'no-subtitle-on-video' : 'no-cookie'),
   };
 }
 
@@ -188,8 +207,8 @@ export async function fetchVideo(bv, cookie) {
   }
   const list = await subtitleList(bv, info.cid, cookie);
   if (!list.ok) return { ...info, ok: true, hasSub: false, subReason: list.reason, subtitles: [], text: '' };
-  if (!list.subtitles.length) {
-    return { ...info, ok: true, hasSub: false, subReason: 'no-subtitle', subtitles: [], text: '' };
+  if (!list.subtitles.length || !list.usable) {
+    return { ...info, ok: true, hasSub: false, subReason: list.reason || 'no-subtitle', subtitles: list.subtitles, text: '' };
   }
   // 优先中文 AI 字幕，其次任意一条
   const pick =
