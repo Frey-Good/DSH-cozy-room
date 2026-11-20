@@ -2289,11 +2289,13 @@
           '.dsh-feed-cover{position:relative;width:100%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#e8ebef}',
           '.dsh-feed-cover img{width:100%;height:100%;object-fit:cover;display:block}',
           '.dsh-feed-ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#b6bcc4;font-size:11px;letter-spacing:1px}',
+          '.dsh-feed-open{position:absolute;right:6px;top:6px;width:22px;height:22px;border-radius:11px;background:rgba(0,0,0,.55);color:#fff;font-size:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;line-height:1}',
           '.dsh-feed-dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;padding:1px 5px;border-radius:4px;line-height:1.5}',
           '.dsh-feed-title{font-size:13px;line-height:1.4;color:#1a1a1a;margin-top:7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
           '.dsh-feed-sub{font-size:11px;color:#9a9a9a;margin-top:4px;display:flex;gap:6px;align-items:center}',
           '.dsh-feed-tag{font-size:10px;color:#2b7a4b;background:#f0f9f4;border:1px solid #dbeade;border-radius:4px;padding:0 5px}',
           '.dsh-feed-empty{color:#9a9a9a;font-size:12px;text-align:center;padding:26px 0;line-height:1.6}',
+          '.dsh-phone-open{margin-top:7px;border:0;background:none;color:#2b7a4b;font:12px inherit;padding:0;cursor:pointer}',
         ].join('');
         document.head.appendChild(phoneStyle);
 
@@ -2880,6 +2882,17 @@
             const cls = lvl.indexOf('必看') >= 0 ? 'must' : (lvl.indexOf('不') >= 0 ? 'skip' : '');
             c.innerHTML = '<b>' + esc(p.title || '') + (lvl ? '<span class="dsh-phone-lvl ' + cls + '">' + esc(lvl) + '</span>' : '') + '</b>' +
               '<p style="font-size:12px;color:#444;margin:6px 0 0;line-height:1.5">' + esc(p.why || '') + '</p>';
+            // 每条推荐都给一个「打开源视频」入口（新报告带 bv；老报告按标题找回）
+            const src = p.bv
+              ? (watchUi.seen.find(function (v) { return String(v.bv) === String(p.bv); }) || { bv: p.bv })
+              : watchUi.seen.find(function (v) { return String(v.title || '').indexOf(String(p.title || '').slice(0, 12)) >= 0; });
+            if (src && (src.id || src.bv)) {
+              const ob = document.createElement('button');
+              ob.className = 'dsh-phone-open';
+              ob.textContent = '打开源视频 ↗';
+              ob.addEventListener('click', function () { openSource(src.id || src.bv); });
+              c.appendChild(ob);
+            }
             host.appendChild(c);
           });
           if (rep.caveat) {
@@ -2939,6 +2952,24 @@
           }).catch(function () { watchUi.covers[id] = ''; });
         }
 
+        // 打开源视频：GUI 是 Electron，页面里点 <a target=_blank> 不一定能出去，
+// 所以走宿主 /watch/open 让系统浏览器打开；不行就退回剪贴板。
+        function videoUrl(v) {
+          return (v && v.url) || ('https://www.bilibili.com/video/' + ((v && v.bv) || ''));
+        }
+
+        async function openSource(idOrBvOrUrl) {
+          const arg = String(idOrBvOrUrl || '');
+          const r = await studyPost('/watch/open', { id: /^BV[0-9A-Za-z]{8,}$/.test(arg) ? ('https://www.bilibili.com/video/' + arg) : arg }).catch(function () { return { data: { ok: false } }; });
+          if (r && r.data && r.data.ok) return { ok: true, how: 'browser' };
+          try {
+            await navigator.clipboard.writeText(/^https?:/.test(arg) ? arg : videoUrl({ bv: arg }));
+            return { ok: true, how: 'clipboard' };
+          } catch (e) {
+            return { ok: false };
+          }
+        }
+
         // B 站 App 那种「一条视频一张封面」的流
         function buildFeed(host, items, opts) {
         opts = opts || {};
@@ -2960,6 +2991,7 @@
             '<img alt="" style="display:none">' +
             '<span class="dsh-feed-ph">封面</span>' +
             (v.duration ? '<span class="dsh-feed-dur">' + feedDuration(v.duration) + '</span>' : '') +
+            '<span class="dsh-feed-open" title="在浏览器打开源视频">↗</span>' +
             '</div>' +
             '<div class="dsh-feed-title">' + esc(v.title || v.bv) + '</div>' +
             '<div class="dsh-feed-sub"><span>' + esc(v.up || 'UP 未知') + '</span>' +
@@ -2971,6 +3003,14 @@
           img.addEventListener('load', function () { if (ph) ph.style.display = 'none'; });
           img.addEventListener('error', function () { img.style.display = 'none'; if (ph) ph.style.display = ''; });
           if (v.id) ensureCover(v.id, img, box);
+          const openBtn = box.querySelector('.dsh-feed-open');
+          if (openBtn) {
+            openBtn.addEventListener('click', async function (ev) {
+              ev.stopPropagation();
+              const r = await openSource(v.id);
+              if (r.ok && r.how === 'clipboard') openBtn.textContent = '已复制';
+            });
+          }
           item.addEventListener('click', function () { openWatchItem(v.id); });
           feed.appendChild(item);
         });
@@ -3035,10 +3075,28 @@
           html += '<p style="font-size:12px;color:#9a9a9a;margin-top:6px">还没整理（没字幕的话只能看简介）。</p>';
         }
         if (v.herLine) html += '<p style="font-size:12px;color:#2b7a4b;margin-top:8px">她说：' + esc(v.herLine) + '</p>';
-        html += '<p style="margin:8px 0 0"><a class="dsh-phone-link" href="' +
-          esc(v.url || ('https://www.bilibili.com/video/' + v.bv)) + '" target="_blank" rel="noreferrer">在 B 站打开</a></p>';
         card.innerHTML = html;
         host.appendChild(card);
+        // 打开源视频：宿主用系统浏览器打开；退路是复制链接
+        const acts = document.createElement('div');
+        acts.className = 'dsh-phone-acts';
+        const urlOfVideo = videoUrl(v);
+        const openEl = document.createElement('button');
+        openEl.textContent = '在浏览器打开';
+        const copyEl = document.createElement('button');
+        copyEl.className = 'ghost';
+        copyEl.textContent = '复制链接';
+        openEl.addEventListener('click', async function () {
+          const r = await openSource(urlOfVideo);
+          openEl.textContent = r.ok && r.how === 'browser' ? '已打开 ✓' : (r.ok ? '已复制链接 ✓' : '打不开，手动复制吧');
+        });
+        copyEl.addEventListener('click', async function () {
+          try { await navigator.clipboard.writeText(urlOfVideo); copyEl.textContent = '已复制 ✓'; }
+          catch (e) { copyEl.textContent = '复制不了'; }
+        });
+        acts.appendChild(openEl);
+        acts.appendChild(copyEl);
+        host.appendChild(acts);
         // 详情页的大封面同样走宿主代理
         if (v.cover || v.id) {
           const cbox = card.querySelector('.dsh-feed-cover');

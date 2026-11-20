@@ -231,6 +231,8 @@ export function createDigest(deps) {
             title: t,
             why: String(p.why || '').slice(0, 300),
             level: ['必看', '可选', '可以不看'].includes(p.level) ? p.level : '可选',
+            // 带上 BV 号，前端才能给每条推荐一个「打开源视频」的入口
+            bv: src ? String(src.bv || '') : '',
             specific: src ? whyIsSpecific(p.why, src) : false,
           };
         });

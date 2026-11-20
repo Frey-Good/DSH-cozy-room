@@ -8,6 +8,7 @@
 //
 // 边界：本模块只管数据、模型和钱；房间动画/手机 UI 在 video-pet.js 和 client.js。
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fetchVideo, parseBv, searchVideos, whoami as biliWhoami } from './bili.js';
@@ -375,6 +376,35 @@ export function createWatch(deps) {
   const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   const coverMiss = new Set();
 
+  // ── 打开源视频 ────────────────────────────────────────────────
+  // GUI 里是 Electron，<a target="_blank"> 不一定能出去；所以让宿主用系统默认浏览器打开。
+  // 只放行 B 站域名，别的一律拒。
+  const OPEN_HOST_RE = /^(?:[\w-]+\.)?bilibili\.com$/i;
+
+  function openSource(idOrUrl) {
+    let url = String(idOrUrl || '').trim();
+    if (url && !/^https?:\/\//i.test(url)) {
+      const v = store.get(url);
+      if (!v) return Promise.resolve({ ok: false, reason: 'not-found', id: url });
+      url = String(v.url || ('https://www.bilibili.com/video/' + v.bv));
+    }
+    let u;
+    try { u = new URL(url); } catch (e) { return Promise.resolve({ ok: false, reason: 'bad-url' }); }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return Promise.resolve({ ok: false, reason: 'bad-protocol' });
+    if (!OPEN_HOST_RE.test(u.hostname)) return Promise.resolve({ ok: false, reason: 'host-not-allowed', host: u.hostname });
+    return new Promise((resolve) => {
+      try {
+        const p = spawn(process.env.COMSPEC || 'cmd.exe', ['/c', 'start', '""', u.href], {
+          detached: true, stdio: 'ignore', windowsHide: true,
+        });
+        p.on('error', (e) => resolve({ ok: false, reason: 'spawn-failed', message: String(e && e.message) }));
+        p.on('spawn', () => { p.unref(); resolve({ ok: true, url: u.href }); });
+      } catch (e) {
+        resolve({ ok: false, reason: 'spawn-failed', message: String(e && e.message) });
+      }
+    });
+  }
+
   async function coverData(id) {
     const v = store.get(String(id || ''));
     if (!v) return { ok: false, reason: 'not-found' };
@@ -486,6 +516,7 @@ export function createWatch(deps) {
     search,
     watch,
     isBusy,
+    openSource,
     coverData,
     parseAsk,
     chatHook,

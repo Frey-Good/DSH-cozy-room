@@ -1289,6 +1289,18 @@ export function apply(ctx) {
         return;
       }
 
+      // 让宿主用系统默认浏览器打开源视频（GUI 是 Electron，页面里点链接不一定出得去）
+      if (file === '/watch/open' && (req.method === 'POST' || req.method === 'GET')) {
+        const go = (payload) => {
+          watch.openSource(String(payload || ''))
+            .then((r) => sendJson(res, cors, r.ok ? 200 : 400, r))
+            .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        };
+        if (req.method === 'GET') go(url.searchParams.get('id') || url.searchParams.get('url') || '');
+        else readJsonBody(req, 2000, (body) => go(String(body.id || body.url || '')));
+        return;
+      }
+
       if (file === '/watch/item' && req.method === 'DELETE') {
         sendJson(res, cors, 200, watch.remove(url.searchParams.get('id') || ''));
         return;
