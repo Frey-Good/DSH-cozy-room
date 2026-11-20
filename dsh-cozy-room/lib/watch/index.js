@@ -8,6 +8,8 @@
 //
 // 边界：本模块只管数据、模型和钱；房间动画/手机 UI 在 video-pet.js 和 client.js。
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { fetchVideo, parseBv, searchVideos, whoami as biliWhoami } from './bili.js';
 import { createDigest } from './digest.js';
 import { createStore } from './store.js';
@@ -367,6 +369,42 @@ export function createWatch(deps) {
   }
   function isBusy() { return busyCount > 0; }
 
+  // ── 封面 ──────────────────────────────────────────────────────
+  // 房间/手机那边是深色主题 + 可能有 CSP，直接引 i0.hdslb.com 常常是破图。
+  // 所以封面由宿主取一次、存在本地，再以 data URI 交给前端（离线也能显示）。
+  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+  const coverMiss = new Set();
+
+  async function coverData(id) {
+    const v = store.get(String(id || ''));
+    if (!v) return { ok: false, reason: 'not-found' };
+    const url = String(v.cover || '');
+    if (!url) return { ok: false, reason: 'no-cover' };
+    if (coverMiss.has(v.id)) return { ok: false, reason: 'no-cover' };
+    const dirC = path.join(dir, 'covers');
+    const file = path.join(dirC, String(v.id).replace(/[^A-Za-z0-9_-]/g, '') + '.jpg');
+    let buf = null;
+    try { buf = fs.readFileSync(file); } catch (e) { /* 第一次：本地还没有 */ }
+    if (!buf) {
+      try {
+        const r = await fetch(url, { headers: { 'User-Agent': UA, Referer: 'https://www.bilibili.com/' } });
+        if (!r.ok) { coverMiss.add(v.id); return { ok: false, reason: 'fetch-' + r.status }; }
+        const ab = Buffer.from(await r.arrayBuffer());
+        if (!ab.length) { coverMiss.add(v.id); return { ok: false, reason: 'empty' }; }
+        if (ab.length > 900 * 1024) return { ok: false, reason: 'too-big', bytes: ab.length };
+        buf = ab;
+        try {
+          fs.mkdirSync(dirC, { recursive: true });
+          fs.writeFileSync(file, buf);
+        } catch (e) { /* 存不下就只走内存，下次重取 */ }
+      } catch (e) {
+        coverMiss.add(v.id);
+        return { ok: false, reason: 'fetch-error', message: String(e && e.message) };
+      }
+    }
+    return { ok: true, id: v.id, data: 'data:image/jpeg;base64,' + buf.toString('base64'), bytes: buf.length };
+  }
+
   // ── 聊天里直接派活 ────────────────────────────────────────────
   // 「看个 AI做视频 题材的」「帮我看看房间布置相关的」「去看3条 收纳」
   // 一律先回一句确认（说清几条、多少工钱），ta 说「去吧」才真跑，避免一句闲聊就扣钱。
@@ -448,6 +486,7 @@ export function createWatch(deps) {
     search,
     watch,
     isBusy,
+    coverData,
     parseAsk,
     chatHook,
     redigest,

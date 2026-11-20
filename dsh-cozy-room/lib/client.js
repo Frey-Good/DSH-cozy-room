@@ -2288,6 +2288,7 @@
           '.dsh-feed-item:last-child{border-bottom:0}',
           '.dsh-feed-cover{position:relative;width:100%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#e8ebef}',
           '.dsh-feed-cover img{width:100%;height:100%;object-fit:cover;display:block}',
+          '.dsh-feed-ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#b6bcc4;font-size:11px;letter-spacing:1px}',
           '.dsh-feed-dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;padding:1px 5px;border-radius:4px;line-height:1.5}',
           '.dsh-feed-title{font-size:13px;line-height:1.4;color:#1a1a1a;margin-top:7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
           '.dsh-feed-sub{font-size:11px;color:#9a9a9a;margin-top:4px;display:flex;gap:6px;align-items:center}',
@@ -2724,7 +2725,7 @@
 
 // ---- 视频：她自己刷 / 你派活 / 看过的
         const watchTabs = [['assign', '派活'], ['topics', '题材'], ['seen', '看过']];
-        const watchUi = { tab: 'assign', status: null, topics: [], tasks: [], seen: [], topic: '', open: '', poll: 0, msg: '' };
+        const watchUi = { tab: 'assign', status: null, topics: [], tasks: [], seen: [], topic: '', covers: {}, open: '', poll: 0, msg: '' };
 
         function watchBody() { return phoneEl && phoneEl.querySelector('[data-role="videos-body"]'); }
 
@@ -2925,11 +2926,17 @@
         return m + ':' + String(r).padStart(2, '0');
         }
 
-        function coverUrl(u) {
-        const s = String(u || '');
-        if (!s) return '';
-        // i0/i1/i2.hdslb.com 同时支持 http/https，用页面同协议最稳
-        return s.replace(/^http:\/\//, location.protocol + '//');
+        // 封面走宿主代理（宿主取一次、存在本地，回 data URI）：
+        // 深色主题 + CSP 的页面上直接引 B 站图床基本是破图，data URI 不受这两样影响。
+        function ensureCover(id, img, box) {
+          const cached = watchUi.covers[id];
+          if (cached) { img.src = cached; img.style.display = ''; return; }
+          if (cached === '') return;
+          studyApi('/watch/cover?id=' + encodeURIComponent(id)).then(function (r) {
+            const d = r.data && r.data.ok ? r.data.data : '';
+            watchUi.covers[id] = d || '';
+            if (d && img.isConnected) { img.src = d; img.style.display = ''; }
+          }).catch(function () { watchUi.covers[id] = ''; });
         }
 
         // B 站 App 那种「一条视频一张封面」的流
@@ -2948,17 +2955,22 @@
         items.forEach(function (v) {
           const item = document.createElement('div');
           item.className = 'dsh-feed-item';
-          const cover = coverUrl(v.cover);
           const topic = v.topicKey || v.topic || (v.digest && (v.digest.topicKey || v.digest.topic)) || '';
-          const html = '<div class="dsh-feed-cover">' +
-            (cover ? '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(cover) + '" alt="">' : '') +
+          item.innerHTML = '<div class="dsh-feed-cover">' +
+            '<img alt="" style="display:none">' +
+            '<span class="dsh-feed-ph">封面</span>' +
             (v.duration ? '<span class="dsh-feed-dur">' + feedDuration(v.duration) + '</span>' : '') +
             '</div>' +
             '<div class="dsh-feed-title">' + esc(v.title || v.bv) + '</div>' +
             '<div class="dsh-feed-sub"><span>' + esc(v.up || 'UP 未知') + '</span>' +
             (topic ? '<span class="dsh-feed-tag">' + esc(topic) + '</span>' : '') +
             '<span style="margin-left:auto">' + esc(opts.stamp ? opts.stamp(v) : '') + '</span></div>';
-          item.innerHTML = html;
+          const box = item.querySelector('.dsh-feed-cover');
+          const img = box.querySelector('img');
+          const ph = box.querySelector('.dsh-feed-ph');
+          img.addEventListener('load', function () { if (ph) ph.style.display = 'none'; });
+          img.addEventListener('error', function () { img.style.display = 'none'; if (ph) ph.style.display = ''; });
+          if (v.id) ensureCover(v.id, img, box);
           item.addEventListener('click', function () { openWatchItem(v.id); });
           feed.appendChild(item);
         });
@@ -3003,12 +3015,11 @@
         if (!r.data.ok) { showTip(host, '打不开这条：' + (r.data.reason || r.status)); return; }
         const v = r.data.video || {};
         const d = v.digest || null;
-        const cover = coverUrl(v.cover);
         const card = document.createElement('div');
         card.className = 'dsh-phone-card';
         let html = '';
-        if (cover) {
-          html += '<div class="dsh-feed-cover">' + '<img referrerpolicy="no-referrer" src="' + esc(cover) + '" alt="">' +
+        if (v.cover || v.id) {
+          html += '<div class="dsh-feed-cover">' + '<img alt="" style="display:none">' + '<span class="dsh-feed-ph">封面</span>' +
             (v.duration ? '<span class="dsh-feed-dur">' + feedDuration(v.duration) + '</span>' : '') + '</div>';
         }
         html += '<div class="dsh-feed-title" style="-webkit-line-clamp:3">' + esc(v.title || v.bv) + '</div>' +
@@ -3028,6 +3039,17 @@
           esc(v.url || ('https://www.bilibili.com/video/' + v.bv)) + '" target="_blank" rel="noreferrer">在 B 站打开</a></p>';
         card.innerHTML = html;
         host.appendChild(card);
+        // 详情页的大封面同样走宿主代理
+        if (v.cover || v.id) {
+          const cbox = card.querySelector('.dsh-feed-cover');
+          if (cbox && v.id) {
+            const cimg = cbox.querySelector('img');
+            const cph = cbox.querySelector('.dsh-feed-ph');
+            cimg.addEventListener('load', function () { if (cph) cph.style.display = 'none'; });
+            cimg.addEventListener('error', function () { cimg.style.display = 'none'; if (cph) cph.style.display = ''; });
+            ensureCover(v.id, cimg, cbox);
+          }
+        }
         const back = document.createElement('div');
         back.className = 'dsh-phone-acts';
         back.innerHTML = '<button class="ghost">‹ 返回列表</button>';

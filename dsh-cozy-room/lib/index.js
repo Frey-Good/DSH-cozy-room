@@ -1282,6 +1282,13 @@ export function apply(ctx) {
         return;
       }
 
+      if (file === '/watch/cover' && req.method === 'GET') {
+        watch.coverData(url.searchParams.get('id') || '')
+          .then((r) => sendJson(res, cors, r.ok ? 200 : 404, r))
+          .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        return;
+      }
+
       if (file === '/watch/item' && req.method === 'DELETE') {
         sendJson(res, cors, 200, watch.remove(url.searchParams.get('id') || ''));
         return;
