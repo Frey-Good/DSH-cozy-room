@@ -2222,7 +2222,7 @@
           '.dsh-phone-foot input{flex:1;height:34px;border-radius:6px;border:1px solid #ddd;padding:0 10px;font:13px inherit;outline:none}',
           '.dsh-phone-send{height:34px;padding:0 12px;border:0;border-radius:6px;background:#07c160;color:#fff;font:600 13px inherit;cursor:pointer}',
           // TASKS/010 — books / videos / purse views. Same palette as existing apps.
-          '.dsh-phone-page{flex:1;min-height:0;display:flex;flex-direction:column;background:#ededed}',
+          '.dsh-phone-page{flex:1;min-height:0;display:flex;flex-direction:column;background:#ededed;color:#1a1a1a}',
           '.dsh-phone-page.hidden{display:none}',
           '.dsh-phone-pagebar{flex:none;display:flex;align-items:center;gap:6px;padding:8px 10px;background:#f7f7f7;border-bottom:1px solid #dcdcdc}',
           '.dsh-phone-pagebar input{flex:1;min-width:0;height:30px;border:1px solid #ddd;border-radius:6px;padding:0 8px;font:12px inherit;outline:none}',
@@ -2261,17 +2261,38 @@
           '.dsh-phone-stat span b{color:#1a1a1a;font-weight:600}',
           '.dsh-phone-chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px}',
           '.dsh-phone-chip{padding:4px 9px;border:1px solid #d8e5dc;background:#f4fbf6;color:#2b7a4b;border-radius:12px;font:11px inherit;cursor:pointer}',
-          '.dsh-phone-form{display:flex;gap:6px;align-items:center;flex-wrap:wrap}',
+          '.dsh-phone-form{display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap}',
           '.dsh-phone-form input,.dsh-phone-form select{height:32px;border:1px solid #ddd;border-radius:6px;padding:0 8px;font:13px inherit;background:#fff}',
-          '.dsh-phone-form input[name="topic"]{flex:1;min-width:120px}',
+          '.dsh-phone-form input[name="topic"]{flex:1 1 100%;min-width:0}',
           '.dsh-phone-form input[type="number"]{width:58px}',
+          '.dsh-phone-fld{display:inline-flex;align-items:center;gap:4px;flex:none}',
           '.dsh-phone-form label{font-size:11px;color:#8a93a3}',
+          '.dsh-phone-form button{margin-left:auto}',
           '.dsh-phone-lvl{font-size:10px;padding:1px 5px;border-radius:4px;background:#eef2f6;color:#57606a;margin-left:4px}',
           '.dsh-phone-lvl.must{background:#e8f6ee;color:#2b7a4b}',
           '.dsh-phone-lvl.skip{background:#f3f0ec;color:#8a7a68}',
           '.dsh-phone-task{display:flex;align-items:center;gap:6px;font-size:12px;color:#333;padding:6px 0;border-bottom:1px dashed #eee}',
           '.dsh-phone-task:last-child{border-bottom:0}',
           '.dsh-phone-task em{font-style:normal;color:#9a9a9a;font-size:11px}',
+          // 白底卡片里的字必须自己带颜色：外层是深色主题，不写就是白字看不见
+          '.dsh-phone-card,.dsh-phone-card p{color:#3a4149}',
+          '.dsh-phone-card b{display:block;font-size:13px;font-weight:600;color:#1a1a1a;line-height:1.35}',
+          '.dsh-phone-card small{display:block;font-size:11px;color:#9a9a9a;margin-top:2px}',
+          '.dsh-phone-card .dsh-phone-acts{margin-top:8px;display:flex;gap:6px}',
+          '.dsh-phone-form input::placeholder,.dsh-phone-form select,.dsh-phone-form input{color:#1a1a1a}',
+          '.dsh-phone-form input::placeholder{color:#b3b9c4}',
+          '.dsh-phone-form button{height:32px;border:0;border-radius:6px;background:#07c160;color:#fff;font:600 12px inherit;padding:0 14px;cursor:pointer}',
+          '.dsh-phone-form button[disabled]{background:#c2e5cf;cursor:default}',
+          '.dsh-feed{padding-bottom:8px}',
+          '.dsh-feed-item{padding:10px 0;border-bottom:1px solid #f0f1f3;cursor:pointer}',
+          '.dsh-feed-item:last-child{border-bottom:0}',
+          '.dsh-feed-cover{position:relative;width:100%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#e8ebef}',
+          '.dsh-feed-cover img{width:100%;height:100%;object-fit:cover;display:block}',
+          '.dsh-feed-dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;padding:1px 5px;border-radius:4px;line-height:1.5}',
+          '.dsh-feed-title{font-size:13px;line-height:1.4;color:#1a1a1a;margin-top:7px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
+          '.dsh-feed-sub{font-size:11px;color:#9a9a9a;margin-top:4px;display:flex;gap:6px;align-items:center}',
+          '.dsh-feed-tag{font-size:10px;color:#2b7a4b;background:#f0f9f4;border:1px solid #dbeade;border-radius:4px;padding:0 5px}',
+          '.dsh-feed-empty{color:#9a9a9a;font-size:12px;text-align:center;padding:26px 0;line-height:1.6}',
         ].join('');
         document.head.appendChild(phoneStyle);
 
@@ -2703,7 +2724,7 @@
 
 // ---- 视频：她自己刷 / 你派活 / 看过的
         const watchTabs = [['assign', '派活'], ['topics', '题材'], ['seen', '看过']];
-        const watchUi = { tab: 'assign', status: null, topics: [], tasks: [], seen: [], open: '', poll: 0, msg: '' };
+        const watchUi = { tab: 'assign', status: null, topics: [], tasks: [], seen: [], topic: '', open: '', poll: 0, msg: '' };
 
         function watchBody() { return phoneEl && phoneEl.querySelector('[data-role="videos-body"]'); }
 
@@ -2720,6 +2741,8 @@
               watchUi.open = '';
               renderWatchTabs();
               renderWatch();
+              const h = watchBody();
+              if (h) h.scrollTop = 0;
             });
             host.appendChild(b);
           });
@@ -2784,8 +2807,8 @@
             '<div class="dsh-phone-chips" data-role="chips"></div>' +
             '<div class="dsh-phone-form">' +
             '<input name="topic" placeholder="题材，比如「AI 做视频」" maxlength="30">' +
-            '<label>看</label><select name="count"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select><label>条</label>' +
-            '<label>工钱</label><input name="wage" type="number" min="0" max="200" value="15">' +
+            '<div class="dsh-phone-fld"><label>看</label><select name="count"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select><label>条</label></div>' +
+            '<div class="dsh-phone-fld"><label>工钱</label><input name="wage" type="number" min="0" max="200" value="15"></div>' +
             '<button data-w="go">让她去</button>' +
             '</div>';
           host.appendChild(card);
@@ -2894,96 +2917,149 @@
           await loadWatch();
         }
 
+        function feedDuration(sec) {
+        const s = Math.max(0, Math.round(Number(sec) || 0));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        if (m >= 60) return Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+        return m + ':' + String(r).padStart(2, '0');
+        }
+
+        function coverUrl(u) {
+        const s = String(u || '');
+        if (!s) return '';
+        // i0/i1/i2.hdslb.com 同时支持 http/https，用页面同协议最稳
+        return s.replace(/^http:\/\//, location.protocol + '//');
+        }
+
+        // B 站 App 那种「一条视频一张封面」的流
+        function buildFeed(host, items, opts) {
+        opts = opts || {};
+        const feed = document.createElement('div');
+        feed.className = 'dsh-feed';
+        if (!items.length) {
+          const e = document.createElement('div');
+          e.className = 'dsh-feed-empty';
+          e.textContent = opts.empty || '还没有视频。';
+          feed.appendChild(e);
+          host.appendChild(feed);
+          return;
+        }
+        items.forEach(function (v) {
+          const item = document.createElement('div');
+          item.className = 'dsh-feed-item';
+          const cover = coverUrl(v.cover);
+          const topic = v.topicKey || v.topic || (v.digest && (v.digest.topicKey || v.digest.topic)) || '';
+          const html = '<div class="dsh-feed-cover">' +
+            (cover ? '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(cover) + '" alt="">' : '') +
+            (v.duration ? '<span class="dsh-feed-dur">' + feedDuration(v.duration) + '</span>' : '') +
+            '</div>' +
+            '<div class="dsh-feed-title">' + esc(v.title || v.bv) + '</div>' +
+            '<div class="dsh-feed-sub"><span>' + esc(v.up || 'UP 未知') + '</span>' +
+            (topic ? '<span class="dsh-feed-tag">' + esc(topic) + '</span>' : '') +
+            '<span style="margin-left:auto">' + esc(opts.stamp ? opts.stamp(v) : '') + '</span></div>';
+          item.innerHTML = html;
+          item.addEventListener('click', function () { openWatchItem(v.id); });
+          feed.appendChild(item);
+        });
+        host.appendChild(feed);
+        }
+
         function renderTopicsTab(host) {
-          if (!watchUi.topics.length) {
-            showTip(host, '还没有按题材归过片。让她看几条，或者在上面派个活。');
-            return;
-          }
-          watchUi.topics.forEach(function (t) {
-            const open = watchUi.open === 'topic:' + t.topic;
-            const card = document.createElement('div');
-            card.className = 'dsh-phone-card';
-            card.innerHTML = '<div class="dsh-phone-rowline"><div class="dsh-phone-grow"><b>' + esc(t.topic) + '</b>' +
-              '<small>' + (t.count || 0) + ' 条' + (t.latest ? ' · ' + dayLabel(t.latest) : '') + '</small></div>' +
-              '<span style="font-size:12px;color:#9a9a9a">' + (open ? '▾' : '▸') + '</span></div>';
-            card.addEventListener('click', function () {
-              watchUi.open = open ? '' : 'topic:' + t.topic;
-              renderWatch();
-            });
-            host.appendChild(card);
-            if (!open) return;
-            (t.items || []).forEach(function (v) {
-              const row = document.createElement('div');
-              row.className = 'dsh-phone-card';
-              row.style.marginLeft = '10px';
-              row.innerHTML = '<b>' + esc(v.title || v.bv) + '</b><small>' + esc(v.up || 'UP 未知') +
-                (v.duration ? ' · ' + Math.round(v.duration / 60) + ' 分钟' : '') + '</small>' +
-                (v.verdict ? '<p style="font-size:11px;color:#57606a;margin:4px 0 0">' + esc(v.verdict) + '</p>' : '');
-              row.addEventListener('click', function () { openWatchItem(v.id); });
-              host.appendChild(row);
-            });
-          });
+        const chipRow = document.createElement('div');
+        chipRow.className = 'dsh-phone-chips';
+        const all = document.createElement('button');
+        all.className = 'dsh-phone-chip' + (!watchUi.topic ? ' on' : '');
+        all.textContent = '全部';
+        all.addEventListener('click', function () { watchUi.topic = ''; renderWatch(); });
+        chipRow.appendChild(all);
+        watchUi.topics.forEach(function (t) {
+          const b = document.createElement('button');
+          b.className = 'dsh-phone-chip' + (watchUi.topic === t.topic ? ' on' : '');
+          b.textContent = t.topic + ' · ' + t.count;
+          b.addEventListener('click', function () { watchUi.topic = watchUi.topic === t.topic ? '' : t.topic; renderWatch(); });
+          chipRow.appendChild(b);
+        });
+        host.appendChild(chipRow);
+
+        const items = watchUi.seen.filter(function (v) {
+          if (!watchUi.topic) return true;
+          const k = v.topicKey || v.topic || (v.digest && (v.digest.topicKey || v.digest.topic)) || '';
+          return k === watchUi.topic;
+        });
+        buildFeed(host, items, {
+          empty: watchUi.topics.length ? '这个题材下还没有片子。' : '还没有按题材归过片。让她看几条，或者在上面派个活。',
+          stamp: function (v) { return dayLabel(v.watchedAt || v.addedAt || Date.now()); },
+        });
         }
 
         async function openWatchItem(id) {
-          const host = watchBody();
-          if (!host) return;
-          clearBody(host);
-          showTip(host, '打开…');
-          const r = await studyApi('/watch/item?id=' + encodeURIComponent(id));
-          clearBody(host);
-          if (!r.data.ok) { showTip(host, '打不开这条：' + (r.data.reason || r.status)); return; }
-          const v = r.data.video || {};
-          const d = v.digest || null;
-          const card = document.createElement('div');
-          card.className = 'dsh-phone-card';
-          let html = '<b>' + esc(v.title || v.bv) + '</b><small>' + esc(v.up || 'UP 未知') +
-            (v.duration ? ' · ' + Math.round(v.duration / 60) + ' 分钟' : '') + '</small>';
-          if (d) {
-            if (d.topic) html += '<p style="font-size:11px;color:#8a93a3;margin:6px 0 0">题材：' + esc(d.topic) + '</p>';
-            if (d.summary) html += '<p style="font-size:12px;color:#333;margin:6px 0 0;line-height:1.55">' + esc(d.summary) + '</p>';
-            (d.points || []).forEach(function (p, i) {
-              html += '<p style="font-size:12px;margin:3px 0">' + (i + 1) + '. ' + esc(p) + '</p>';
-            });
-            if (d.verdict) html += '<p style="font-size:12px;color:#57606a;margin-top:6px">判断：' + esc(d.verdict) + '</p>';
-          } else {
-            html += '<p style="font-size:12px;color:#9a9a9a;margin-top:6px">还没整理（没字幕的话只能看简介）。</p>';
-          }
-          if (v.herLine) html += '<p style="font-size:12px;color:#2b7a4b;margin-top:8px">她说：' + esc(v.herLine) + '</p>';
-          if (v.url || v.bv) {
-            html += '<p><a class="dsh-phone-link" href="' + esc(v.url || ('https://www.bilibili.com/video/' + v.bv)) +
-              '" target="_blank" rel="noreferrer">在 B 站打开</a></p>';
-          }
-          card.innerHTML = html;
-          host.appendChild(card);
-          const back = document.createElement('div');
-          back.className = 'dsh-phone-acts';
-          back.innerHTML = '<button class="ghost">‹ 返回</button>';
-          back.addEventListener('click', function () { renderWatch(); });
-          host.appendChild(back);
+        const host = watchBody();
+        if (!host) return;
+        clearBody(host);
+        showTip(host, '打开…');
+        const r = await studyApi('/watch/item?id=' + encodeURIComponent(id));
+        clearBody(host);
+        if (!r.data.ok) { showTip(host, '打不开这条：' + (r.data.reason || r.status)); return; }
+        const v = r.data.video || {};
+        const d = v.digest || null;
+        const cover = coverUrl(v.cover);
+        const card = document.createElement('div');
+        card.className = 'dsh-phone-card';
+        let html = '';
+        if (cover) {
+          html += '<div class="dsh-feed-cover">' + '<img referrerpolicy="no-referrer" src="' + esc(cover) + '" alt="">' +
+            (v.duration ? '<span class="dsh-feed-dur">' + feedDuration(v.duration) + '</span>' : '') + '</div>';
+        }
+        html += '<div class="dsh-feed-title" style="-webkit-line-clamp:3">' + esc(v.title || v.bv) + '</div>' +
+          '<div class="dsh-feed-sub"><span>' + esc(v.up || 'UP 未知') + '</span>' +
+          (d && d.topic ? '<span class="dsh-feed-tag">' + esc(d.topic) + '</span>' : '') + '</div>';
+        if (d) {
+          if (d.summary) html += '<p style="font-size:12px;color:#444;margin:8px 0 0;line-height:1.55">' + esc(d.summary) + '</p>';
+          (d.points || []).forEach(function (p, i) {
+            html += '<p style="font-size:12px;color:#333;margin:3px 0">' + (i + 1) + '. ' + esc(p) + '</p>';
+          });
+          if (d.verdict) html += '<p style="font-size:12px;color:#57606a;margin-top:6px">判断：' + esc(d.verdict) + '</p>';
+        } else {
+          html += '<p style="font-size:12px;color:#9a9a9a;margin-top:6px">还没整理（没字幕的话只能看简介）。</p>';
+        }
+        if (v.herLine) html += '<p style="font-size:12px;color:#2b7a4b;margin-top:8px">她说：' + esc(v.herLine) + '</p>';
+        html += '<p style="margin:8px 0 0"><a class="dsh-phone-link" href="' +
+          esc(v.url || ('https://www.bilibili.com/video/' + v.bv)) + '" target="_blank" rel="noreferrer">在 B 站打开</a></p>';
+        card.innerHTML = html;
+        host.appendChild(card);
+        const back = document.createElement('div');
+        back.className = 'dsh-phone-acts';
+        back.innerHTML = '<button class="ghost">‹ 返回列表</button>';
+        back.addEventListener('click', function () { renderWatch(); });
+        host.appendChild(back);
+        host.scrollTop = 0;
         }
 
         function renderSeenTab(host) {
-          if (!watchUi.seen.length) { showTip(host, '还没看过。'); return; }
-          let last = '';
+          if (!watchUi.seen.length) {
+            const e = document.createElement('div');
+            e.className = 'dsh-feed-empty';
+            e.textContent = '还没看过。让她看几条，或者在上面派个活。';
+            host.appendChild(e);
+            return;
+          }
+          // 按天分组，一天一段流
+          const order = [];
+          const groups = new Map();
           watchUi.seen.forEach(function (v) {
             const day = dayLabel(v.watchedAt || v.addedAt || Date.now());
-            if (day !== last) {
-              const d = document.createElement('div');
-              d.className = 'dsh-phone-day';
-              d.textContent = day;
-              host.appendChild(d);
-              last = day;
-            }
-            const d = v.digest || null;
-            const topic = v.topicKey || v.topic || (d && (d.topicKey || d.topic)) || '';
-            const card = document.createElement('div');
-            card.className = 'dsh-phone-card';
-            card.innerHTML = '<b>' + esc(v.title || v.bv) + '</b><small>' + esc(v.up || 'UP 未知') +
-              (topic ? ' · ' + esc(topic) : '') + ' · ' + fmtPhoneTime(v.watchedAt || v.addedAt || Date.now()) + '</small>' +
-              (d && d.summary ? '<p style="font-size:12px;color:#444;margin:6px 0 0">' + esc(String(d.summary).slice(0, 60)) + '</p>' : '');
-            card.addEventListener('click', function () { openWatchItem(v.id); });
-            host.appendChild(card);
+            if (!groups.has(day)) { groups.set(day, []); order.push(day); }
+            groups.get(day).push(v);
+          });
+          order.forEach(function (day) {
+            const d = document.createElement('div');
+            d.className = 'dsh-phone-day';
+            d.textContent = day;
+            host.appendChild(d);
+            buildFeed(host, groups.get(day), {
+              stamp: function (v) { return fmtPhoneTime(v.watchedAt || v.addedAt || Date.now()); },
+            });
           });
         }
 
@@ -3010,6 +3086,8 @@
           setStudyTitle('视频');
           renderWatchTabs();
           loadWatch();
+          const h = watchBody();
+          if (h) h.scrollTop = 0;
         }
 
         // ---- purse
