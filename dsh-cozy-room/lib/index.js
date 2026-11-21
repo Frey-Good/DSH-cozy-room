@@ -79,6 +79,24 @@ function readIdentity() {
   try { return JSON.parse(fs.readFileSync(IDENTITY_FILE, 'utf8')); } catch { return null; }
 }
 
+// 聊天诊断：谁发的（房间 or GUI 覆盖层）、有没有回、多久。排查「她不回」用。
+const CHAT_LOG = path.join(DATA_DIR, 'chat.log');
+function chatDiag(body, result) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const line = JSON.stringify({
+      at: new Date().toISOString(),
+      via: String((body && body.via) || 'room'),
+      len: String((body && body.text) || '').length,
+      head: String((body && body.text) || '').slice(0, 30),
+      ok: !!(result && result.ok),
+      replyLen: String((result && result.text) || '').length,
+      reason: (result && !result.ok && result.reason) || '',
+    });
+    fs.appendFileSync(CHAT_LOG, line + '\n', 'utf8');
+  } catch (e) {}
+}
+
 function writeIdentity(identity) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(IDENTITY_FILE, JSON.stringify(identity, null, 2), 'utf8');
@@ -1658,6 +1676,7 @@ export function apply(ctx) {
           }
           chatReply(ctx, body)
             .then((result) => {
+              chatDiag(body, result);
               if (res.writableEnded || res.headersSent) return;
               res.writeHead(result.ok ? 200 : 502, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
               res.end(JSON.stringify(result));

@@ -484,7 +484,12 @@
             return;
           }
           if (event.data.type === 'cozy-room-speech') {
-            addPhoneMessage(String(event.data.text || ''), 'her');
+            const line = String(event.data.text || '');
+            // 宿主保底那条已经进过对话框了，房间再念一遍就别重复
+            if (line && line === lastHerText && Date.now() - lastHerAt < 30000) return;
+            lastHerText = line;
+            lastHerAt = Date.now();
+            addPhoneMessage(line, 'her');
             return;
           }
           if (event.data.type === 'cozy-room-pet-state') {
@@ -3315,8 +3320,30 @@
 
         const PHONE_REPLIES = ['嗯嗯，我在。', '好呀～', '我记下啦。', '你先忙，我陪着你。'];
 
+        // 房间那头没接住时的保底：直接问宿主（不经过 iframe）
+        async function chatViaHost(text) {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 12000) : null;
+          try {
+            const r = await fetch(BASE + '/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text: String(text || ''), via: 'client' }),
+              signal: ctrl ? ctrl.signal : undefined,
+            });
+            const j = await r.json();
+            return j && j.ok && j.text ? String(j.text) : null;
+          } catch (error) {
+            return null;
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+
         let lastAck = 0;
         let lastIgnored = 0;
+        let lastHerText = '';
+        let lastHerAt = 0;
         function sendPhone() {
           if (!phoneEl) return;
           const input = phoneEl.querySelector('.dsh-phone-foot input');
@@ -3338,11 +3365,31 @@
           setTimeout(function () {
             if (!lastAck && !lastIgnored) post();
           }, 1600);
+          // 3.5 秒还没 ack，说明房间那头没接住（iframe 没起来 / 她的角色对象没就绪）。
+          // 这时候不干等，直接问宿主补一句，别让 ta 盯着一个永远不动的对话框。
+          const sentText = text;
+          setTimeout(async function () {
+            if (lastAck || lastIgnored) return;
+            if (phoneData.messages.some(function (m) { return m.from === 'her' && m.ts > sentAt; })) return;
+            const line = await chatViaHost(sentText);
+            if (phoneData.messages.some(function (m) { return m.from === 'her' && m.ts > sentAt; })) return;
+            if (line) {
+              lastHerText = line;
+              lastHerAt = Date.now();
+              addPhoneMessage(line, 'her');
+            } else {
+              addPhoneMessage(PHONE_REPLIES[Math.floor(Math.random() * PHONE_REPLIES.length)], 'her');
+            }
+            lastIgnored = 0;
+          }, 3500);
           // Canned reply only when she actually got the message but the model died.
           setTimeout(function () {
             const replied = phoneData.messages.some(function (m) { return m.from === 'her' && m.ts > sentAt; });
             if (lastAck && !lastIgnored && !replied) {
               addPhoneMessage(PHONE_REPLIES[Math.floor(Math.random() * PHONE_REPLIES.length)], 'her');
+            } else if (lastIgnored && !replied) {
+              // 她故意没应（睡着了 / 在看书），至少告诉 ta 一声，别像坏了
+              addPhoneMessage('（她没应声，大概是在睡或者看书。）', 'her');
             }
           }, 12000);
         }
