@@ -169,6 +169,16 @@
       autoWatchRate = 0.12 + Math.random() * 0.33;
       autoWatchRateAt = Date.now();
     }
+    // 一天大概想起几次刷手机：4–8 次，每天重掷。别让她看着像个手机成瘾的。
+    var autoWatchQuota = { day: '', left: 0 };
+    function autoWatchQuotaLeft() {
+      var day = new Date().toDateString();
+      if (autoWatchQuota.day !== day) {
+        autoWatchQuota.day = day;
+        autoWatchQuota.left = 4 + Math.floor(Math.random() * 5);
+      }
+      return autoWatchQuota.left;
+    }
     // 房间 → 覆盖层：她真的开始自己刷了（覆盖层拿着这个去宿主那边拉一条真视频）
     function notifySelfWatch(phase, info) {
       try {
@@ -967,8 +977,9 @@
             ambientWait = (8 + Math.random() * 8) * paceScale;
             // 她也需要自己想起来刷会儿视频 / 翻两页书，不是只有被派活时才看。
             if (Date.now() - autoWatchRateAt > 15 * 60 * 1000) rollAutoWatchRate();
-            if (autoWatch && Date.now() - lastWatchEnd > 8 * 60 * 1000 && Math.random() < autoWatchRate) {
-              if (!startWatchCycle({ auto: true, minMs: 120000, maxMs: 300000 })) startAmbient();
+            if (autoWatch && autoWatchQuotaLeft() > 0 && Date.now() - lastWatchEnd > 8 * 60 * 1000 && Math.random() < autoWatchRate) {
+              if (startWatchCycle({ auto: true, minMs: 120000, maxMs: 300000 })) autoWatchQuota.left -= 1;
+              else startAmbient();
             } else if (Date.now() - lastReadEnd > 10 * 60 * 1000 && Date.now() - lastWatchEnd > 3 * 60 * 1000 && Math.random() < 0.18) {
               // 看书 3–9 分钟，自己挑的时候比被安排的时候短
               startReadCycle((3 + Math.random() * 6) * 60 * 1000);
