@@ -143,13 +143,12 @@
     // `bridge` 是过渡动作（比如「躺到坐」），放得下就播，放不下就跳过。
     // 素材缺了就自动跳过那一站，不会卡死，所以可以先把新动作陆续加进来。
     var WATCH_ROUTE = [
-      { file: '自制-躺刷手机.webm', where: 'bed', lying: true, dwell: [120, 200], label: '床上躺着刷' },
       { file: '自制-看手机-A.webm', where: 'home', move: true, dwell: [80, 140], label: '地上蹲着刷' },
       { file: '自制-看手机-D.webm', where: 'desk', dwell: [70, 120], label: '桌前趴着刷' },
-      { file: '自制-看手机-A.webm', where: 'home', move: true, dwell: [60, 110], label: '换个角落刷' },
-      // 下面两站等新素材：文件不在就自动跳过
-      { file: '自制-坐床刷手机.webm', where: 'bed', lying: false, dwell: [90, 150], label: '坐起来刷', bridge: '自制-躺到坐.webm' },
-      { file: '自制-沙发刷手机.webm', where: 'home', dwell: [90, 150], label: '窝沙发上刷' },
+      { file: '自制-看手机-B.webm', where: 'home', move: true, dwell: [60, 110], label: '换个角落刷' },
+      { file: '自制-看手机-C.webm', where: 'desk', dwell: [60, 110], label: '靠桌子刷' },
+      // 床上那两版（躺着刷 / 坐床刷）已经撤掉：640×360 的躺姿贴到床垫上像一张贴纸。
+      // 要让她在床上刷，得重新做「侧面躺」的素材，不是现在这种俯视角。
     ];
     var watchOn = false;
     var watchRoute = [];
@@ -546,8 +545,7 @@
       if (savedSleep && savedSleep.sleeping && Date.now() - (savedSleep.at || 0) < 9 * 60 * 60 * 1000) {
         sleeping = true;
         sleepAt = savedSleep.at || Date.now();
-        if (clips.lieSleep) goto('lieSleep');
-        else if (clips.sleepLoop) goto('sleepLoop');
+        if (clips.sleepLoop) goto('sleepLoop');
       }
     } catch (e) {}
     function cancelResleep() {
@@ -579,21 +577,8 @@
       sleepAt = Date.now();
       saveSleepState();
       sleepClock = 0;
-      // Woken and sent back to bed: lie down and close her eyes right away.
-      if (direct && clips.lieSleep) {
-        goto('lieSleep');
-        return;
-      }
-      // Going to bed normally: scroll the phone for a bit, then doze off.
-      if (clips.liePhone && clips.lieSleep) {
-        goto('liePhone');
-        clearTimeout(windTimer);
-        windTimer = setTimeout(function () {
-          if (sleeping && current === 'liePhone') goto('lieSleep');
-        }, 18000);
-      } else {
-        goto('sleepStart');
-      }
+      // 躺姿素材撤掉了，睡觉就是「原地困 → 睡着循环」这一条链，不再往床垫上贴一张躺着的图。
+      goto('sleepStart');
     }
 
     if (clips.idle && !sleeping) playClip('idle');
@@ -799,17 +784,10 @@
         workState = 'idle';
         working = false;
         stopWorkCycle();
-        // A standing clip must never play on the bed: move back to a floor spot first,
-        // except for the lying clips that are meant to run on the bed.
-        if (pos === 'bed' && id !== '自制:躺刷手机' && id !== '自制:躺睡觉') applyPose('home', false);
+        // 站姿/坐姿素材不能摆在床垫上（会像贴纸浮在上面）：先回地面点位。
+        if (pos === 'bed') applyPose('home', false);
         clearTimeout(windTimer);
-        if (!clips[id]) {
-          if (id === '自制:躺刷手机' || id === '自制:躺睡觉') {
-            addUrlClip(id, item.file, { where: 'bed', loop: true });
-          } else {
-            addUrlClip(id, item.file, { where: 'here', next: 'home' });
-          }
-        }
+        if (!clips[id]) addUrlClip(id, item.file, { where: 'here', next: 'home' });
         goto(id);
         return true;
       },
@@ -840,8 +818,7 @@
       if (savedSleep && savedSleep.sleeping && Date.now() - (savedSleep.at || 0) < 9 * 60 * 60 * 1000) {
         sleeping = true;
         sleepAt = savedSleep.at || Date.now();
-        if (clips.lieSleep) goto('lieSleep');
-        else if (clips.sleepLoop) goto('sleepLoop');
+        if (clips.sleepLoop) goto('sleepLoop');
       }
     } catch (e) {}
     if (clips.idle && !sleeping) playClip('idle');
