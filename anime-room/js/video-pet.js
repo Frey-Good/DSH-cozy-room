@@ -614,7 +614,7 @@
 
     if (clips.idle && !sleeping) playClip('idle');
 
-    function startReadCycle(ms) {
+    function startReadCycle(ms, opts) {
       if (reading) return false;
       stopWatchCycle('read');
       sleeping = false;
@@ -623,6 +623,12 @@
       cancelResleep();
       stopWorkCycle();
       goto('readStart');
+      // 自己想起来看的：覆盖层拿着这个去宿主那边真读一段（跟刷视频一个套路）
+      try {
+        if (opts && opts.auto && window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: 'cozy-room-self-read', phase: 'start', auto: true }, '*');
+        }
+      } catch (e) { /* 覆盖层不在也不影响看书 */ }
       return true;
     }
 
@@ -982,7 +988,7 @@
               else startAmbient();
             } else if (Date.now() - lastReadEnd > 10 * 60 * 1000 && Date.now() - lastWatchEnd > 3 * 60 * 1000 && Math.random() < 0.18) {
               // 看书 3–9 分钟，自己挑的时候比被安排的时候短
-              startReadCycle((3 + Math.random() * 6) * 60 * 1000);
+              startReadCycle((3 + Math.random() * 6) * 60 * 1000, { auto: true });
             } else {
               startAmbient();
             }

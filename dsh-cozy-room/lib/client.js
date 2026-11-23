@@ -497,6 +497,11 @@
             if (event.data.phase === 'start') onRoomSelfWatch(event.data);
             return;
           }
+          // 她自己想起来看书了：同样去宿主那边真读一段
+          if (event.data.type === 'cozy-room-self-read') {
+            if (event.data.phase === 'start') onRoomSelfRead(event.data);
+            return;
+          }
           if (event.data.type === 'cozy-room-pet-state') {
             const s = !!event.data.sleeping;
             if (s && !roomSleeping) {
@@ -2226,6 +2231,8 @@
           '.dsh-phone-row{display:flex;align-items:flex-start;gap:8px;margin:6px 0}',
           '.dsh-phone-row.me{justify-content:flex-end}',
           '.dsh-phone-av{flex:none;width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,#9fc6ff,#5b8dd6);color:#fff;font-size:12px;line-height:30px;text-align:center}',
+          '.dsh-phone-tag{display:block;font-size:10px;line-height:1.25;color:#7b8794;margin:0 0 3px;letter-spacing:.2px}',
+          '.dsh-phone-txt{display:block}',
           '.dsh-phone-bub{max-width:212px;padding:8px 10px;border-radius:8px;background:#fff;color:#1a1a1a;word-break:break-word}',
           '.dsh-phone-row.me .dsh-phone-bub{background:#95ec69}',
           '.dsh-phone-foot{flex:none;display:flex;gap:8px;padding:8px;background:#f7f7f7;border-top:1px solid #dcdcdc}',
@@ -2386,7 +2393,17 @@
             }
             const b = document.createElement('div');
             b.className = 'dsh-phone-bub';
-            b.textContent = m.text;
+            if (m.tag) {
+              const tg = document.createElement('span');
+              tg.className = 'dsh-phone-tag';
+              tg.textContent = m.tag;
+              if (m.tagTitle) tg.title = m.tagTitle;
+              b.appendChild(tg);
+            }
+            const tx = document.createElement('span');
+            tx.className = 'dsh-phone-txt';
+            tx.textContent = m.text;
+            b.appendChild(tx);
             row.appendChild(b);
             list.appendChild(row);
           });
@@ -2394,10 +2411,16 @@
           refreshPhoneBadge();
         }
 
-        function addPhoneMessage(text, from) {
+        function addPhoneMessage(text, from, tag, tagTitle) {
           const t = String(text || '').trim();
           if (!t) return;
-          phoneData.messages.push({ from: from || 'her', text: t, ts: Date.now() });
+          const msg = { from: from || 'her', text: t, ts: Date.now() };
+          // 她「看视频」「看书」时说的话，聊天里带个小标签，别跟普通闲聊混在一起
+          if (tag) {
+            msg.tag = String(tag);
+            if (tagTitle) msg.tagTitle = String(tagTitle);
+          }
+          phoneData.messages.push(msg);
           if (phoneData.messages.length > 200) phoneData.messages.splice(0, phoneData.messages.length - 200);
           if ((from || 'her') === 'her' && !(phoneEl && phoneEl.classList.contains('open'))) phoneData.unread += 1;
           if ((from || 'her') === 'her' && typingTimer) stopTyping();
@@ -2667,7 +2690,7 @@
               '看完了，有点想跟你说说。',
               '合上书了。这段我记下来了。',
             ];
-            addPhoneMessage(lines[Math.floor(Math.random() * lines.length)], 'her');
+            addPhoneMessage(lines[Math.floor(Math.random() * lines.length)], 'her', bookTag(studyState.book), String((studyState.book && studyState.book.title) || ''));
           }, ms);
         }
         function stopReadSession() {
@@ -2694,6 +2717,8 @@
           book.notes = book.notes || [];
           book.notes.push(r.data.note);
           renderBook();
+          // 她读完这段的想法也进聊天，带「看书」标签
+          addPhoneMessage(bookLine(r.data.note), 'her', bookTag(book), String(book.title || ''));
           setTimeout(function () { setStudyTitle('看书'); }, 1500);
         }
         async function deleteBook() {
@@ -2761,8 +2786,10 @@
                 watchUi.msg = '刷到了：《' + String(d.video.title || '').slice(0, 22) + '》';
               } else {
                 const title = String(d.video.title || '').slice(0, 26);
+                const fullTitle = String(d.video.title || '');
                 const topic = (d.digest && d.digest.topic) || '';
-                addPhoneMessage(d.herLine || ('刚刷到《' + title + '》' + (topic ? '，' + topic + '的' : '') + '，还挺有意思。'), 'her');
+                const tag = '看视频' + (fullTitle ? ' · 《' + fullTitle.slice(0, 12) + (fullTitle.length > 12 ? '…' : '') + '》' : '');
+                addPhoneMessage(d.herLine || ('刚刷到《' + title + '》' + (topic ? '，' + topic + '的' : '') + '，还挺有意思。'), 'her', tag, fullTitle);
               }
               if (phoneView === 'videos') { await loadWatch(); return d; }
               return d;
@@ -2792,6 +2819,48 @@
           if (Date.now() - selfWatchTryAt < 60000) return;     // 一分钟内只当真一次
           selfWatchTryAt = Date.now();
           triggerSelfWatch(false);
+        }
+
+        // -------------------------------------------------- 她自己看书
+        let selfReadBusy = false;
+        let selfReadTryAt = 0;
+
+        function bookTag(book) {
+          const t = String((book && book.title) || '');
+          return '看书' + (t ? ' · 《' + t.slice(0, 12) + (t.length > 12 ? '…' : '') + '》' : '');
+        }
+
+        function bookLine(note) {
+          const n = note || {};
+          const s = String(n.thought || n.summary || n.quote || '').trim();
+          return s || '读了一段，记在书里了。';
+        }
+
+        async function triggerSelfRead() {
+          if (selfReadBusy) return { ok: false, reason: 'busy' };
+          selfReadBusy = true;
+          try {
+            const r = await studyPost('/books/auto-read', {});
+            const d = r.data || {};
+            if (d.ok && d.note) {
+              addPhoneMessage(bookLine(d.note), 'her', bookTag(d.book), String((d.book && d.book.title) || ''));
+              if (phoneView === 'books' && studyState.book) await openBook(studyState.book.id);
+              return d;
+            }
+            return d;
+          } catch (error) {
+            return { ok: false, reason: 'net' };
+          } finally {
+            selfReadBusy = false;
+          }
+        }
+
+        function onRoomSelfRead(data) {
+          if (!data || !data.auto) return;                     // 你点「读一章」那轮这边自己知道，别重复读
+          if (selfReadBusy) return;
+          if (Date.now() - selfReadTryAt < 60000) return;
+          selfReadTryAt = Date.now();
+          triggerSelfRead();
         }
 
         function renderSelfTab(host) {

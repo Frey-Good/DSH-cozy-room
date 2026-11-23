@@ -1145,6 +1145,53 @@ export function apply(ctx) {
         }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'read-error', message: String(error && error.message) }));
         return;
       }
+      // 她自己想起来看书：房间那头随机触发的，覆盖层打这里，宿主真的读下一段
+      // 只挑没读完的书（读完了不重读整本，那一步太贵）
+      if (file === '/books/auto-read' && req.method === 'POST') {
+        readBody(req, 2000).then((raw) => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          const books = readBooks();
+          const dayOf = (ts) => { const d = new Date(ts); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
+          const todayKey = dayOf(Date.now());
+          // 一天自己读 3 段就够：读太快会把书翻完，也白烧模型
+          const autoToday = books.reduce((n, b) => n + ((Array.isArray(b.notes) ? b.notes : []).filter((x) => x && x.auto && x.ts && dayOf(x.ts) === todayKey).length), 0);
+          if (autoToday >= 3) {
+            sendJson(res, cors, 200, { ok: false, reason: 'auto-budget', used: autoToday, cap: 3, message: '今天已经自己读了 3 段了' });
+            return;
+          }
+          const open = books
+            .filter((b) => Number(b.cursor || 0) < Number(b.chunks || 0))
+            .sort((a, b) => {
+              const ta = (Array.isArray(a.notes) && a.notes.length ? a.notes[a.notes.length - 1].ts : 0) || 0;
+              const tb = (Array.isArray(b.notes) && b.notes.length ? b.notes[b.notes.length - 1].ts : 0) || 0;
+              return tb - ta;
+            });
+          if (!open.length) {
+            sendJson(res, cors, 200, { ok: false, reason: 'no-unread', message: books.length ? '书架上没有没读完的书' : '书架上还没有书' });
+            return;
+          }
+          const book = open[0];
+          return readBookChapter(ctx, book, Number(book.cursor || 0), body.studyModel).then((result) => {
+            if (!result.ok) return sendJson(res, cors, 502, Object.assign({ ok: false }, result));
+            const note = { chunk: Number(book.cursor || 0), summary: result.summary, quote: result.quote, thought: result.thought, model: result.model, ts: Date.now(), auto: true };
+            book.notes = Array.isArray(book.notes) ? book.notes : [];
+            book.notes.push(note);
+            book.cursor = Number(book.cursor || 0) + 1;
+            writeBooks(books);
+            sendJson(res, cors, 200, {
+              ok: true,
+              book: { id: book.id, title: book.title },
+              note,
+              thought: result.thought,
+              summary: result.summary,
+              cursor: book.cursor,
+              chunks: book.chunks,
+            });
+          });
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'read-error', message: String(error && error.message) }));
+        return;
+      }
       bookMatch = /^\/books\/([^/]+)\/notes$/.exec(file);
       if (bookMatch && req.method === 'GET') {
         const book = readBooks().find((b) => b.id === bookMatch[1]);
