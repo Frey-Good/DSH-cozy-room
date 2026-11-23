@@ -161,6 +161,24 @@
     var lastReadEnd = 0;        // 上次看书结束，用来做「自己想起来翻两页」的冷却
     var watchStopWhy = '';
     var autoWatch = true;       // 她自己也会想起来刷一会儿
+    // 她自己想起来刷的「触发率」是随机的：每 15 分钟重掷一次，落在 12%–45%。
+    // 固定一个数会显得像定时器，随机一点才像真的想起来。
+    var autoWatchRate = 0.22;
+    var autoWatchRateAt = 0;
+    function rollAutoWatchRate() {
+      autoWatchRate = 0.12 + Math.random() * 0.33;
+      autoWatchRateAt = Date.now();
+    }
+    // 房间 → 覆盖层：她真的开始自己刷了（覆盖层拿着这个去宿主那边拉一条真视频）
+    function notifySelfWatch(phase, info) {
+      try {
+        if (!window.parent || window.parent === window) return;
+        var payload = { type: 'cozy-room-self-watch', phase: phase, auto: !!(info && info.auto) };
+        if (info && info.spot) payload.spot = String(info.spot);
+        if (info && info.why) payload.why = String(info.why);
+        window.parent.postMessage(payload, '*');
+      } catch (e) { /* 覆盖层不在也不影响房间 */ }
+    }
 
     function makeVideo(src) {
       var v = document.createElement('video');
@@ -516,6 +534,7 @@
       actionsAtSpot = 0;
       watchStep = 0;
       watchEnterStep(0);
+      notifySelfWatch('start', { auto: !!opts.auto, spot: (watchRoute[0] || {}).label || '' });
       return true;
     }
 
@@ -525,6 +544,7 @@
       watchOn = false;
       watchStep = -1;
       lastWatchEnd = Date.now();
+      notifySelfWatch('end', { why: watchStopWhy });
       clearTimeout(watchTimer);
       watchTimer = null;
       // 刷完了：该睡就睡，该干活就回去敲，别僵在最后一个刷手机姿势上
@@ -730,6 +750,7 @@
           spot: (watchRoute[watchStep] || {}).label || '',
           route: watchRoute.length,
           until: watchUntil,
+          autoRate: Math.round(autoWatchRate * 100),
           broken: Object.keys(watchBroken),
           // 排查用：淡入淡出停在哪儿、正在放的是哪一段、素材有没有读进来
           current: current,
@@ -945,8 +966,9 @@
             ambientClock = 0;
             ambientWait = (8 + Math.random() * 8) * paceScale;
             // 她也需要自己想起来刷会儿视频 / 翻两页书，不是只有被派活时才看。
-            if (autoWatch && Date.now() - lastWatchEnd > 8 * 60 * 1000 && Math.random() < 0.22) {
-              if (!startWatchCycle({ minMs: 120000, maxMs: 300000 })) startAmbient();
+            if (Date.now() - autoWatchRateAt > 15 * 60 * 1000) rollAutoWatchRate();
+            if (autoWatch && Date.now() - lastWatchEnd > 8 * 60 * 1000 && Math.random() < autoWatchRate) {
+              if (!startWatchCycle({ auto: true, minMs: 120000, maxMs: 300000 })) startAmbient();
             } else if (Date.now() - lastReadEnd > 10 * 60 * 1000 && Date.now() - lastWatchEnd > 3 * 60 * 1000 && Math.random() < 0.18) {
               // 看书 3–9 分钟，自己挑的时候比被安排的时候短
               startReadCycle((3 + Math.random() * 6) * 60 * 1000);

@@ -492,6 +492,11 @@
             addPhoneMessage(line, 'her');
             return;
           }
+          // 她自己想起来刷视频了：房间报一声，覆盖层去宿主那边真拉一条
+          if (event.data.type === 'cozy-room-self-watch') {
+            if (event.data.phase === 'start') onRoomSelfWatch(event.data);
+            return;
+          }
           if (event.data.type === 'cozy-room-pet-state') {
             const s = !!event.data.sleeping;
             if (s && !roomSleeping) {
@@ -2731,10 +2736,95 @@
         function showBooks() { showBookShelf(); }
 
 // ---- 视频：她自己刷 / 你派活 / 看过的
-        const watchTabs = [['assign', '派活'], ['topics', '题材'], ['seen', '看过']];
+        const watchTabs = [['assign', '派活'], ['self', '她刷的'], ['topics', '题材'], ['seen', '看过']];
         const watchUi = { tab: 'assign', status: null, topics: [], tasks: [], seen: [], topic: '', covers: {}, open: '', poll: 0, msg: '' };
 
         function watchBody() { return phoneEl && phoneEl.querySelector('[data-role="videos-body"]'); }
+
+        // -------------------------------------------------- 她自己刷视频
+        // 房间那头（video-pet.js）随机触发「她自己去刷会儿手机」，
+        // 覆盖层收到后打宿主 /watch/self：宿主真去 B 站挑一条没看过的，走完整流程（花她自己的零花钱）。
+        // 这样「她在刷视频」不是空转的动作，视频页会真的多一条。
+        let selfWatchBusy = false;
+        let selfWatchTryAt = 0;
+        let selfMoneyNudgeAt = 0;
+
+        async function triggerSelfWatch(manual) {
+          if (selfWatchBusy) return { ok: false, reason: 'busy' };
+          selfWatchBusy = true;
+          if (manual && phoneView === 'videos') renderWatch();
+          try {
+            const r = await studyPost('/watch/self', {});
+            const d = r.data || {};
+            if (d.ok && d.video) {
+              if (manual) {
+                watchUi.msg = '刷到了：《' + String(d.video.title || '').slice(0, 22) + '》';
+              } else {
+                const title = String(d.video.title || '').slice(0, 26);
+                const topic = (d.digest && d.digest.topic) || '';
+                addPhoneMessage(d.herLine || ('刚刷到《' + title + '》' + (topic ? '，' + topic + '的' : '') + '，还挺有意思。'), 'her');
+              }
+              if (phoneView === 'videos') { await loadWatch(); return d; }
+              return d;
+            }
+            if (d.reason === 'no-money' && Date.now() - selfMoneyNudgeAt > 6 * 3600 * 1000) {
+              selfMoneyNudgeAt = Date.now();
+              addPhoneMessage('零花钱只剩 ' + (d.balance == null ? 0 : d.balance) + ' 块，看一条要 2 块，我刷不动了……', 'her');
+            }
+            if (manual) {
+              watchUi.msg = d.reason === 'auto-budget'
+                ? ('今天自己已经刷了 ' + (d.used || d.cap || 3) + ' 条，够了。')
+                : ('没去成：' + (d.message || d.reason || r.status));
+              if (phoneView === 'videos') renderWatch();
+            }
+            return d;
+          } catch (error) {
+            return { ok: false, reason: 'net' };
+          } finally {
+            selfWatchBusy = false;
+            if (manual && phoneView === 'videos') { await loadWatch(); }
+          }
+        }
+
+        function onRoomSelfWatch(data) {
+          if (!data || !data.auto) return;                    // 派活那一轮宿主自己在看，别重复拉
+          if (selfWatchBusy) return;
+          if (Date.now() - selfWatchTryAt < 60000) return;     // 一分钟内只当真一次
+          selfWatchTryAt = Date.now();
+          triggerSelfWatch(false);
+        }
+
+        function renderSelfTab(host) {
+          watchStatBar(host);
+          const s = watchUi.status || {};
+          const head = document.createElement('div');
+          head.className = 'dsh-phone-day';
+          head.textContent = '她自己刷的 · 今天 ' + (s.selfToday || 0) + '/' + (s.selfCap || 3) + ' 条';
+          host.appendChild(head);
+          const list = watchUi.seen.filter(function (v) { return v.payer !== 'you'; });
+          buildFeed(host, list.slice(0, 20), {
+            empty: '她还没自己刷过。想起来的时候会自己去看，也可以点下面让她现在去。',
+            stamp: function (v) { return dayLabel(v.watchedAt || v.addedAt || Date.now()); },
+          });
+          const acts = document.createElement('div');
+          acts.className = 'dsh-phone-acts';
+          const b = document.createElement('button');
+          b.textContent = selfWatchBusy ? '她正在看…' : '让她现在刷一条';
+          b.addEventListener('click', async function () {
+            if (selfWatchBusy) return;
+            b.disabled = true;
+            b.textContent = '她去看…';
+            await triggerSelfWatch(true);
+          });
+          acts.appendChild(b);
+          host.appendChild(acts);
+          if (watchUi.msg) {
+            const m = document.createElement('div');
+            m.className = 'dsh-phone-note';
+            m.textContent = watchUi.msg;
+            host.appendChild(m);
+          }
+        }
 
         function renderWatchTabs() {
           const host = phoneEl && phoneEl.querySelector('[data-role="videos-tabs"]');
@@ -3154,6 +3244,7 @@
           clearBody(host);
           setStudyTitle('视频');
           if (watchUi.tab === 'assign') renderAssignTab(host);
+          else if (watchUi.tab === 'self') renderSelfTab(host);
           else if (watchUi.tab === 'topics') renderTopicsTab(host);
           else renderSeenTab(host);
         }

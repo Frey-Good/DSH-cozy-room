@@ -1231,6 +1231,32 @@ export function apply(ctx) {
         return;
       }
 
+      // 她自己想起来刷一条：房间那头随机触发的，覆盖层打这里，宿主真的去 B 站挑一条
+      if (file === '/watch/self' && req.method === 'POST') {
+        readJsonBody(req, 2000, (body) => {
+          watch.selfWatch({ topic: body.topic, cap: body.cap })
+            .then((r) => {
+              if (r.ok && r.video && r.video.herLine) {
+                appendMemories([{
+                  id: 'm_' + r.video.id + '_self',
+                  ts: Date.now(),
+                  kind: 'event',
+                  text: '自己刷到《' + String(r.video.title || '').slice(0, 40) + '》' + (r.digest ? '（' + r.digest.topic + '）' : '') + '：' + r.video.herLine,
+                  baseImportance: 3,
+                  importance: 5,
+                  mentions: 1,
+                  lastMentioned: Date.now(),
+                  tags: ['看视频', r.digest ? r.digest.topic : '视频'],
+                  source: 'event',
+                }]);
+              }
+              sendJson(res, cors, r.ok ? 200 : 502, r);
+            })
+            .catch((e) => sendJson(res, cors, 500, { ok: false, reason: String(e && e.message) }));
+        });
+        return;
+      }
+
       if (file === '/watch' && req.method === 'GET') {
         sendJson(res, cors, 200, watch.list());
         return;

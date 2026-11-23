@@ -19,8 +19,12 @@ import { createStore } from './store.js';
 export const WATCH_COST = 2;
 /** 她一天最多自己看几条（钱够也不无限看）。 */
 export const MAX_PER_DAY = 25;
+/** 她自己「想起来刷一会儿」一天最多刷几条：跟派活分开算，别把零花钱刷空。 */
+export const SELF_AUTO_PER_DAY = 3;
 /** 你派任务默认给多少工钱。 */
 export const DEFAULT_WAGE = 15;
+/** 她自己刷的时候没题材可挑，就从这几个里随机。 */
+const SELF_TOPIC_POOL = ['AI 做视频', '房间布置', '收纳', '下厨房', '猫', '摄影'];
 
 function dayKey(ts) {
   const d = new Date(ts || Date.now());
@@ -56,6 +60,7 @@ export function createWatch(deps) {
     }
     const today = dayKey();
     const todayItems = store.readVideos().filter((v) => v.watchedAt && dayKey(v.watchedAt) === today);
+    const selfToday = todayItems.filter((v) => v.payer !== 'you').length;
     return {
       ok: true,
       cookie: c
@@ -63,6 +68,8 @@ export function createWatch(deps) {
         : { configured: false },
       total: store.readVideos().length,
       today: todayItems.length,
+      selfToday,
+      selfCap: SELF_AUTO_PER_DAY,
       maxPerDay: MAX_PER_DAY,
       balance: balance(),
       costPerVideo: WATCH_COST,
@@ -182,18 +189,25 @@ export function createWatch(deps) {
     });
     if (info.text) store.writeTranscript(rec.id, info.text);
 
-    const d = await digest.digest({
-      title: info.title,
-      up: info.owner,
-      desc: info.desc,
-      text: info.text || '',
-      tname: info.tname,
-      // 已有的题材大类，让她尽量归类而不是每条起一个新名字
-      existingKeys: store.topics().map((t) => t.topic),
-    });
+    // 整理这一步经常是最不牢的一环（模型/网络），它挂了不能把整条视频丢掉：
+    // 钱已经扣了、元信息已经存了，这里只把 digestError 记下来。
+    let d;
+    try {
+      d = await digest.digest({
+        title: info.title,
+        up: info.owner,
+        desc: info.desc,
+        text: info.text || '',
+        tname: info.tname,
+        // 已有的题材大类，让她尽量归类而不是每条起一个新名字
+        existingKeys: store.topics().map((t) => t.topic),
+      });
+    } catch (e) {
+      d = { ok: false, reason: 'digest-threw', message: String(e && e.message) };
+    }
 
     const patch = { digestAt: Date.now() };
-    if (d.ok) {
+    if (d && d.ok) {
       patch.digest = d.digest;
       patch.digestModel = d.model;
       patch.topic = d.digest.topic;
@@ -231,6 +245,66 @@ export function createWatch(deps) {
       subReason: info.subReason || '',
       charged: charged || 0,
       balance: balance(),
+    };
+  }
+
+  /**
+   * 她自己想起来刷一条。
+   *
+   * 房间那头（video-pet.js）随机触发了「她自己去刷会儿手机」，覆盖层收到后打这里，
+   * 宿主才真的去 B 站挑一条没看过的、走完整的"看"流程（花她自己的零花钱）。
+   * 这样「她自己在看视频」不是空转的动作，而是真的会有片子进视频页。
+   *
+   * @param {{topic?:string, cap?:number}} opts
+   */
+  async function selfWatch(opts = {}) {
+    if (isBusy()) return { ok: false, reason: 'busy', message: '手上还在看别的' };
+    const used = store.readVideos().filter((v) => v.watchedAt && dayKey(v.watchedAt) === dayKey() && v.payer !== 'you').length;
+    const cap = Math.max(1, Math.min(MAX_PER_DAY, Number(opts.cap) || SELF_AUTO_PER_DAY));
+    if (used >= cap) return { ok: false, reason: 'auto-budget', used, cap, message: '今天自己刷够了' };
+    const bal = balance();
+    if (bal != null && bal < WATCH_COST) return { ok: false, reason: 'no-money', balance: bal, message: '零花钱不够看一条了' };
+
+    // 挑题材：她看过的题材按条数加权（看过的方向更爱看），一条都没有就从默认池随机
+    let topic = String(opts.topic || '').trim();
+    if (!topic) {
+      const topics = store.topics().filter((t) => t.topic && t.topic !== '未整理');
+      if (topics.length) {
+        const pool = [];
+        topics.forEach((t) => { for (let i = 0; i < Math.min(6, t.count); i += 1) pool.push(t.topic); });
+        topic = pool[Math.floor(Math.random() * pool.length)] || topics[0].topic;
+      } else {
+        topic = SELF_TOPIC_POOL[Math.floor(Math.random() * SELF_TOPIC_POOL.length)];
+      }
+    }
+
+    let s;
+    try {
+      s = await searchImpl(topic, { count: 16 });
+    } catch (e) {
+      return { ok: false, reason: 'search-error', message: String(e && e.message), topic };
+    }
+    if (!s.ok) return { ...s, topic };
+
+    const seen = new Set(store.readVideos().map((v) => v.bv));
+    // 随便刷一条：太短的像广告，太长的看不完
+    const cand = s.items.filter((v) => !seen.has(v.bv) && v.duration >= 60 && v.duration <= 1200);
+    if (!cand.length) return { ok: false, reason: 'no-candidate', topic, message: '这个题材搜到的都看过了' };
+    const pick = cand[Math.floor(Math.random() * Math.min(6, cand.length))];
+
+    // 直接走内层：不走 busy 计数，房间那头已经在演刷视频了，再通知一次会把它打断
+    const r = await watchInner(pick.bv, { payer: 'self' });
+    if (!r.ok) return { ...r, topic };
+    return {
+      ok: true,
+      topic,
+      video: r.video,
+      digest: r.digest,
+      herLine: r.herLine,
+      charged: r.charged,
+      balance: r.balance,
+      selfToday: used + 1,
+      selfCap: cap,
     };
   }
 
@@ -515,6 +589,7 @@ export function createWatch(deps) {
     probe,
     search,
     watch,
+    selfWatch,
     isBusy,
     openSource,
     coverData,
