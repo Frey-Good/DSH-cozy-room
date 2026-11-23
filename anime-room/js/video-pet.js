@@ -158,6 +158,7 @@
     var watchBroken = {};       // 404 过的素材，别再试
     var watchMeta = {};         // 片段 key → 路线下标，用来定位坏掉的素材
     var lastWatchEnd = 0;
+    var lastReadEnd = 0;        // 上次看书结束，用来做「自己想起来翻两页」的冷却
     var watchStopWhy = '';
     var autoWatch = true;       // 她自己也会想起来刷一会儿
 
@@ -583,6 +584,18 @@
 
     if (clips.idle && !sleeping) playClip('idle');
 
+    function startReadCycle(ms) {
+      if (reading) return false;
+      stopWatchCycle('read');
+      sleeping = false;
+      reading = true;
+      readUntil = Date.now() + Math.max(60000, Number(ms) || 5 * 60 * 1000);
+      cancelResleep();
+      stopWorkCycle();
+      goto('readStart');
+      return true;
+    }
+
     return {
       root: group,
       baseScale: 1,
@@ -683,20 +696,13 @@
         return true;
       },
       startRead: function () {
-        if (reading) return false;
-        stopWatchCycle('read');
-        sleeping = false;
-        reading = true;
-        readUntil = Date.now() + 30 * 60 * 1000;  // never read forever
-        cancelResleep();
-        stopWorkCycle();
-        goto('readStart');
-        return true;
+        return startReadCycle(30 * 60 * 1000);
       },
       stopRead: function () {
         if (!reading) return false;
         reading = false;
         readUntil = 0;
+        lastReadEnd = Date.now();
         goto('readEnd');
         return true;
       },
@@ -900,19 +906,26 @@
           blob.material.opacity = fade * 0.9;
         }
 
-        // She sleeps until someone wakes her (click / recall / summon).
-        // No auto-wake, and DSH work does not wake her either.
-
-        // A night's sleep is over in the morning; never stay asleep all day.
-        if (sleeping && sleepAt && Date.now() - sleepAt > 9 * 60 * 60 * 1000) {
-          sleeping = false;
-          sleepAt = 0;
-          goto('wake');
+        // 她可以被点醒（点击 / 召回），但也得自己起床：
+        // 夜里最多睡 9 小时；白天（08–23）只要睡了 75 分钟以上就一定醒。
+        // 没有这条的话，凌晨三点睡着的人上午十点还趴在床上，
+        // 一整天所有自主行为（看书 / 刷视频 / 家务）全被 sleeping 一票否决。
+        if (sleeping && sleepAt) {
+          var sleptMs = Date.now() - sleepAt;
+          var sleepCap = isNightHour() ? 9 * 60 * 60 * 1000 : 75 * 60 * 1000;
+          if (sleptMs > sleepCap) {
+            sleeping = false;
+            sleepAt = 0;
+            sleepClock = 0;
+            saveSleepState();
+            goto('wake');
+          }
         }
 
         if (reading && readUntil && Date.now() > readUntil) {
           reading = false;
           readUntil = 0;
+          lastReadEnd = Date.now();
           if (clips.readEnd) goto('readEnd');
         }
 
@@ -931,9 +944,12 @@
           if (ambientClock > ambientWait) {
             ambientClock = 0;
             ambientWait = (8 + Math.random() * 8) * paceScale;
-            // 她也需要自己想起来刷会儿视频，不是只有被派活时才看
+            // 她也需要自己想起来刷会儿视频 / 翻两页书，不是只有被派活时才看。
             if (autoWatch && Date.now() - lastWatchEnd > 8 * 60 * 1000 && Math.random() < 0.22) {
               if (!startWatchCycle({ minMs: 120000, maxMs: 300000 })) startAmbient();
+            } else if (Date.now() - lastReadEnd > 10 * 60 * 1000 && Date.now() - lastWatchEnd > 3 * 60 * 1000 && Math.random() < 0.18) {
+              // 看书 3–9 分钟，自己挑的时候比被安排的时候短
+              startReadCycle((3 + Math.random() * 6) * 60 * 1000);
             } else {
               startAmbient();
             }
