@@ -2123,30 +2123,23 @@
     }
     if (e.data.type === 'cozy-room-say') {
       if (!state.char || !state.char.obj.playExtra) return;
-      // Acknowledge first so the phone never invents a reply while she ignores it.
-      try { parent.postMessage({ type: 'cozy-room-got' }, '*'); } catch (e) {}
-      if (state.char.obj.isReading && state.char.obj.isReading()) {
-        state.readIgnores = (state.readIgnores || 0) + 1;
-        // 15% chance to look up; pestering her twice always works.
-        if (Math.random() < 0.15 || state.readIgnores >= 2) {
-          state.readIgnores = 0;
-          state.char.obj.stopRead();
-        } else {
-          try { parent.postMessage({ type: 'cozy-room-typing', typing: false }, '*'); } catch (e) {}
-          return;
-        }
-      } else {
-        state.readIgnores = 0;
-      }
-      if (state.char.sleeping || (state.char.obj.isSleeping && state.char.obj.isSleeping())) {
-        // Asleep: usually no reply (and no typing indicator), small chance to wake.
-        if (Math.random() < 0.08) {
+      // 有人跟她说话，就一定抬头。
+      // 这里原来有「看书时 85% 不理」「睡觉时 92% 不理」—— ta 的体验就是「我说句话她就跑去看书」，
+      // 所以现在改成：不管在看书 / 刷视频 / 干活 / 睡觉，先把当前的事停下再说。
+      var obj = state.char.obj;
+      try {
+        if (obj.isReading && obj.isReading()) obj.stopRead();
+        if (obj.isWatching && obj.isWatching()) obj.stopWatchCycle();
+        if (obj.isWorking && obj.isWorking()) obj.stopWorkCycle();
+        if (state.char.sleeping || (obj.isSleeping && obj.isSleeping())) {
+          if (obj.wake) obj.wake();
           wakeUp();
-        } else {
-          try { parent.postMessage({ type: 'cozy-room-typing', typing: false }, '*'); } catch (e) {}
-          return;
         }
-      }
+        // 聊完这两分钟别自己跑去读书/刷手机，先陪着说话
+        if (obj.pauseAutonomy) obj.pauseAutonomy(2 * 60 * 1000);
+      } catch (err) { console.warn('stop activity before reply failed', err); }
+      state.readIgnores = 0;
+      // Acknowledge so the phone stops waiting and doesn't invent a reply.
       try { parent.postMessage({ type: 'cozy-room-got' }, '*'); } catch (e) {}
       try { parent.postMessage({ type: 'cozy-room-typing', typing: true }, '*'); } catch (e) {}
       // talking to her pauses room chores (she is looking at the phone)

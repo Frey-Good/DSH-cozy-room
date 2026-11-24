@@ -3525,11 +3525,11 @@
           setTimeout(function () {
             if (!lastAck && !lastIgnored) post();
           }, 1600);
-          // 3.5 秒还没 ack，说明房间那头没接住（iframe 没起来 / 她的角色对象没就绪）。
+          // 3.5 秒还没回音：房间那头要么没接住（iframe 没起来），要么她说不出话。
           // 这时候不干等，直接问宿主补一句，别让 ta 盯着一个永远不动的对话框。
           const sentText = text;
           setTimeout(async function () {
-            if (lastAck || lastIgnored) return;
+            if (lastAck) return;                              // 房间接住了，就由她那边说，别抢话
             if (phoneData.messages.some(function (m) { return m.from === 'her' && m.ts > sentAt; })) return;
             const line = await chatViaHost(sentText);
             if (phoneData.messages.some(function (m) { return m.from === 'her' && m.ts > sentAt; })) return;
@@ -3542,15 +3542,11 @@
             }
             lastIgnored = 0;
           }, 3500);
-          // Canned reply only when she actually got the message but the model died.
+          // 最后一道兜底：12 秒还是没动静，至少回一句像她的话（不再甩「她没应声」这种像个 bug 的话）
           setTimeout(function () {
             const replied = phoneData.messages.some(function (m) { return m.from === 'her' && m.ts > sentAt; });
-            if (lastAck && !lastIgnored && !replied) {
-              addPhoneMessage(PHONE_REPLIES[Math.floor(Math.random() * PHONE_REPLIES.length)], 'her');
-            } else if (lastIgnored && !replied) {
-              // 她故意没应（睡着了 / 在看书），至少告诉 ta 一声，别像坏了
-              addPhoneMessage('（她没应声，大概是在睡或者看书。）', 'her');
-            }
+            if (replied) return;
+            addPhoneMessage(PHONE_REPLIES[Math.floor(Math.random() * PHONE_REPLIES.length)], 'her');
           }, 12000);
         }
 

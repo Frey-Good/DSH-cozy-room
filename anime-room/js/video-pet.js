@@ -743,6 +743,27 @@
         return true;
       },
       isReading: function () { return !!reading; },
+      isWorking: function () { return !!working; },
+      stopWorkCycle: function () { stopWorkCycle(); working = false; workState = 'idle'; return true; },
+      // 被叫醒（说话 / 点她）：连持久化的睡觉状态一起清掉，别过一会儿又倒回去
+      wake: function () {
+        cancelResleep();
+        if (!sleeping) return false;
+        sleeping = false;
+        sleepAt = 0;
+        sleepClock = 0;
+        saveSleepState();
+        clearTimeout(windTimer);
+        goto('wake');
+        return true;
+      },
+      // 有人跟她说话：先把手上/床上的事停下，别把人晾在那儿（ta 报过：一说话她就跑去看书）
+      pauseAutonomy: function (ms) {
+        var until = Date.now() + Math.max(0, Number(ms) || 60000);
+        if (until > manualUntil) manualUntil = until;
+        cancelResleep();
+        return manualUntil;
+      },
       // 刷视频：位置 + 姿势按路线轮播（躺在床上刷累了就坐起来，或者换个地方）
       startWatchCycle: function (opts) { return startWatchCycle(opts); },
       stopWatchCycle: function () { return stopWatchCycle(); },
