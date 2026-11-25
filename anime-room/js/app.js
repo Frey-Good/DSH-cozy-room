@@ -2282,6 +2282,10 @@
     debugSelect: function (id) { var rec = null; for (var i = 0; i < state.items.length; i++) { if (state.items[i].def.id === id && !state.items[i].wall) { rec = state.items[i]; break; } } if (rec) select(rec); return !!rec; },
     debugRotate: function () { ui.btnRotate.click(); },
     debugSetNight: function (v) { state.night = !!v; world.setNight(!!v); updateNightButton(); },
+    // 窗外风景：传 0-24 的小时数强制画那一刻，传 -1 回到真实时钟
+    debugSetSkyHour: function (h) { return world.setSkyHour ? world.setSkyHour(h) : false; },
+    getSkyHour: function () { return world.getSkyHour ? world.getSkyHour() : null; },
+    debugSkyNow: function () { return world.updateSky ? world.updateSky(true) : false; },
     debugPet: function () { petCharacter(); },
     debugPlayExtra: function (id) { return state.char && state.char.obj.playExtra ? state.char.obj.playExtra(id) : false; },
     // 刷视频：外面（插件 / 手机上点「看视频」）说她开始看了，房间就进刷视频状态

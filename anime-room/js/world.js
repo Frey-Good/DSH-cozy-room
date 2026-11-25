@@ -105,67 +105,251 @@
   trimBox(WIN.x2 - WIN.x1 + 0.18, 0.09, 0.07, (WIN.x1 + WIN.x2) / 2, WIN.y2 + 0.04, 0.028);
   trimBox(WIN.x2 - WIN.x1 + 0.34, 0.09, 0.2, (WIN.x1 + WIN.x2) / 2, WIN.y1 - 0.045, 0.075);
 
-  // window view (a warm dusk landscape behind the opening)
-  var viewTex = (function () {
-    var cv = document.createElement('canvas');
-    cv.width = 256;
-    cv.height = 220;
-    var ctx = cv.getContext('2d');
-    var g = ctx.createLinearGradient(0, 0, 0, 220);
-    g.addColorStop(0, '#8ec8f2');
-    g.addColorStop(0.45, '#b9e3fa');
-    g.addColorStop(0.75, '#dcf3ff');
-    g.addColorStop(1, '#f4fbff');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 256, 220);
-    ctx.fillStyle = 'rgba(255,246,200,0.9)';
-    ctx.beginPath();
-    ctx.arc(176, 54, 20, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,246,200,0.28)';
-    ctx.beginPath();
-    ctx.arc(176, 54, 40, 0, Math.PI * 2);
-    ctx.fill();
-    // soft anime clouds
-    ctx.fillStyle = 'rgba(255,255,255,0.92)';
-    [[40, 62, 34], [76, 54, 22], [120, 78, 26], [206, 88, 30]].forEach(function (c) {
-      ctx.beginPath();
-      ctx.arc(c[0], c[1], c[2] * 0.55, 0, Math.PI * 2);
-      ctx.arc(c[0] + c[2] * 0.55, c[1] + 4, c[2] * 0.45, 0, Math.PI * 2);
-      ctx.arc(c[0] - c[2] * 0.55, c[1] + 5, c[2] * 0.4, 0, Math.PI * 2);
-      ctx.fill();
-    });
-    ctx.fillStyle = '#b9e0c2';
-    ctx.beginPath();
-    ctx.moveTo(0, 220);
-    ctx.lineTo(0, 178);
-    ctx.lineTo(52, 152);
-    ctx.lineTo(104, 180);
-    ctx.lineTo(150, 158);
-    ctx.lineTo(206, 186);
-    ctx.lineTo(256, 166);
-    ctx.lineTo(256, 220);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#97cfae';
-    ctx.beginPath();
-    ctx.moveTo(0, 220);
-    ctx.lineTo(0, 202);
-    ctx.lineTo(70, 188);
-    ctx.lineTo(140, 206);
-    ctx.lineTo(200, 192);
-    ctx.lineTo(256, 202);
-    ctx.lineTo(256, 220);
-    ctx.closePath();
-    ctx.fill();
-    var t = new T.CanvasTexture(cv);
-    t.colorSpace = T.SRGBColorSpace;
-    return t;
+  // ------------------------------------------------------------ 窗外风景
+  // 一块 canvas 天空，按当前时辰重画：深夜 / 黎明 / 上午 / 正午 / 下午 / 黄昏 / 蓝调 / 夜里。
+  // 全部用 canvas 画，不加载任何素材（ta 说过不再调用生图接口）。
+  var SKY_W = 384;
+  var SKY_H = 300;
+  var viewCanvas = document.createElement('canvas');
+  viewCanvas.width = SKY_W;
+  viewCanvas.height = SKY_H;
+  var viewCtx = viewCanvas.getContext('2d');
+  var viewTex = new T.CanvasTexture(viewCanvas);
+  viewTex.colorSpace = T.SRGBColorSpace;
+  var skyKey = '';
+  var skyClock = 0;
+  var skyHourOverride = -1;
+
+  // 关键帧：hour → 那一刻的天色。除 h 外每一项都在相邻两帧之间插值，
+  // 所以天是一点点变的，不是啪一下换张图。
+  var SKY_KEYS = [
+    { h: 0,    top: '#0b1430', mid: '#14234a', low: '#273a63', far: '#0a1424', near: '#070f1a', cloudC: '#43506e', sun: 0,    moon: 1,    star: 0.95, cloud: 0.10, town: 0.9 },
+    { h: 4.6,  top: '#122048', mid: '#22335f', low: '#4a4a6f', far: '#111c2c', near: '#0b1522', cloudC: '#5a5d7d', sun: 0,    moon: 0.55, star: 0.6,  cloud: 0.16, town: 0.55 },
+    { h: 5.6,  top: '#6b6aa0', mid: '#b57a92', low: '#f0a179', far: '#3c4152', near: '#2a3038', cloudC: '#ffc2a8', sun: 0.55, moon: 0,    star: 0.12, cloud: 0.4,  town: 0.18 },
+    { h: 6.6,  top: '#8fbde8', mid: '#d8c3c6', low: '#ffd9ae', far: '#5f7268', near: '#48584f', cloudC: '#fff0e2', sun: 1,    moon: 0,    star: 0,    cloud: 0.55, town: 0 },
+    { h: 9,    top: '#7fc4f2', mid: '#b6e1fa', low: '#e8f5ff', far: '#93b79a', near: '#7aa587', cloudC: '#ffffff', sun: 1,    moon: 0,    star: 0,    cloud: 0.75, town: 0 },
+    { h: 12,   top: '#6fbdf0', mid: '#a9dcfa', low: '#eaf7ff', far: '#9cc0a4', near: '#7ea98b', cloudC: '#ffffff', sun: 1,    moon: 0,    star: 0,    cloud: 0.8,  town: 0 },
+    { h: 15.5, top: '#7cbcee', mid: '#bcdff5', low: '#f2f2e6', far: '#95b292', near: '#7a9c80', cloudC: '#fffdf4', sun: 0.95, moon: 0,    star: 0,    cloud: 0.7,  town: 0 },
+    { h: 17.4, top: '#8fa9d8', mid: '#e0a48a', low: '#ffcf9a', far: '#6d6a6a', near: '#544f4a', cloudC: '#ffd0b0', sun: 1,    moon: 0,    star: 0,    cloud: 0.6,  town: 0 },
+    { h: 18.6, top: '#5b5f96', mid: '#b96f8b', low: '#f3966c', far: '#3e3a4a', near: '#2c2833', cloudC: '#ffb9a0', sun: 0.85, moon: 0.15, star: 0.12, cloud: 0.45, town: 0.35 },
+    { h: 19.8, top: '#2a3468', mid: '#4d4a7e', low: '#9c5f74', far: '#1d2334', near: '#141926', cloudC: '#7d6a86', sun: 0.12, moon: 0.7,  star: 0.4,  cloud: 0.25, town: 0.75 },
+    { h: 21.2, top: '#141f42', mid: '#1e2b52', low: '#333f68', far: '#101a2a', near: '#0a121e', cloudC: '#485472', sun: 0,    moon: 1,    star: 0.75, cloud: 0.14, town: 0.85 },
+    { h: 24,   top: '#0b1430', mid: '#14234a', low: '#273a63', far: '#0a1424', near: '#070f1a', cloudC: '#43506e', sun: 0,    moon: 1,    star: 0.95, cloud: 0.10, town: 0.9 },
+  ];
+
+  function hexToRgb(hex) {
+    var v = parseInt(String(hex).slice(1), 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  }
+  function mixC(a, b, t) {
+    var A = hexToRgb(a);
+    var B = hexToRgb(b);
+    return 'rgb(' + Math.round(lerp(A[0], B[0], t)) + ',' + Math.round(lerp(A[1], B[1], t)) + ',' + Math.round(lerp(A[2], B[2], t)) + ')';
+  }
+
+  // 星星 / 灯火的位置固定（用固定种子），否则每十分钟重画一次会重新抖一遍
+  var SKY_STARS = (function () {
+    var out = [];
+    var seed = 20261123;
+    function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    for (var i = 0; i < 46; i++) {
+      out.push({ x: rnd() * SKY_W, y: rnd() * SKY_H * 0.6, r: 0.5 + rnd() * 1.0, a: 0.3 + rnd() * 0.7 });
+    }
+    return out;
   })();
+  var SKY_LIGHTS = (function () {
+    var out = [];
+    var seed = 777001;
+    function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+    for (var i = 0; i < 18; i++) {
+      out.push({ x: 10 + rnd() * (SKY_W - 20), y: SKY_H * (0.735 + rnd() * 0.03), r: 0.9 + rnd() * 1.2 });
+    }
+    return out;
+  })();
+
+  function skyAt(hour) {
+    for (var i = 0; i < SKY_KEYS.length - 1; i++) {
+      var a = SKY_KEYS[i];
+      var b = SKY_KEYS[i + 1];
+      if (hour >= a.h && hour <= b.h) {
+        var t = (hour - a.h) / ((b.h - a.h) || 1);
+        return {
+          top: mixC(a.top, b.top, t), mid: mixC(a.mid, b.mid, t), low: mixC(a.low, b.low, t),
+          far: mixC(a.far, b.far, t), near: mixC(a.near, b.near, t), cloudC: mixC(a.cloudC, b.cloudC, t),
+          sun: lerp(a.sun, b.sun, t), moon: lerp(a.moon, b.moon, t),
+          star: lerp(a.star, b.star, t), cloud: lerp(a.cloud, b.cloud, t), town: lerp(a.town, b.town, t),
+        };
+      }
+    }
+    var k = SKY_KEYS[SKY_KEYS.length - 1];
+    return { top: k.top, mid: k.mid, low: k.low, far: k.far, near: k.near, cloudC: k.cloudC, sun: k.sun, moon: k.moon, star: k.star, cloud: k.cloud, town: k.town };
+  }
+
+  function sunPos(hour) {
+    var f = Math.max(0, Math.min(1, (hour - 5.4) / (19.4 - 5.4)));
+    return { x: SKY_W * (0.12 + 0.76 * f), y: SKY_H * (0.63 - Math.sin(Math.PI * f) * 0.43) };
+  }
+  function moonPos(hour) {
+    var f = Math.max(0, Math.min(1, ((hour + 24 - 19) % 24) / 10));
+    return { x: SKY_W * (0.18 + 0.64 * f), y: SKY_H * (0.57 - Math.sin(Math.PI * f) * 0.36) };
+  }
+
+  function drawSky(hour) {
+    var k = skyAt(hour);
+    var ctx = viewCtx;
+    ctx.clearRect(0, 0, SKY_W, SKY_H);
+    var g = ctx.createLinearGradient(0, 0, 0, SKY_H);
+    g.addColorStop(0, k.top);
+    g.addColorStop(0.55, k.mid);
+    g.addColorStop(1, k.low);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, SKY_W, SKY_H);
+
+    // 星星
+    if (k.star > 0.02) {
+      for (var i = 0; i < SKY_STARS.length; i++) {
+        var s = SKY_STARS[i];
+        ctx.globalAlpha = Math.max(0, Math.min(1, k.star * s.a));
+        ctx.fillStyle = '#fdfdff';
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // 太阳
+    if (k.sun > 0.02) {
+      var sp = sunPos(hour);
+      ctx.globalAlpha = k.sun;
+      var sg = ctx.createRadialGradient(sp.x, sp.y, 4, sp.x, sp.y, 78);
+      sg.addColorStop(0, 'rgba(255,244,206,0.95)');
+      sg.addColorStop(0.35, 'rgba(255,222,160,0.42)');
+      sg.addColorStop(1, 'rgba(255,210,150,0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 78, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff6d2';
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // 月亮（带一点环形山的斑点）
+    if (k.moon > 0.02) {
+      var mp = moonPos(hour);
+      ctx.globalAlpha = k.moon;
+      var mg = ctx.createRadialGradient(mp.x, mp.y, 3, mp.x, mp.y, 62);
+      mg.addColorStop(0, 'rgba(226,234,255,0.55)');
+      mg.addColorStop(1, 'rgba(226,234,255,0)');
+      ctx.fillStyle = mg;
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, 62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f2f5ff';
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, 13, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(206,214,238,0.75)';
+      [[-4, -3, 3.2], [3, 2, 2.4], [-1, 5, 1.8]].forEach(function (c) {
+        ctx.beginPath();
+        ctx.arc(mp.x + c[0], mp.y + c[1], c[2], 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    // 云：白天白、黄昏粉、夜里是暗灰蓝
+    if (k.cloud > 0.02) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, k.cloud));
+      ctx.fillStyle = k.cloudC;
+      [[0.16, 0.26, 34], [0.34, 0.2, 22], [0.52, 0.33, 26], [0.78, 0.36, 30]].forEach(function (c) {
+        var cx = c[0] * SKY_W;
+        var cy = c[1] * SKY_H;
+        var r = c[2];
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.55, 0, Math.PI * 2);
+        ctx.arc(cx + r * 0.55, cy + 4, r * 0.45, 0, Math.PI * 2);
+        ctx.arc(cx - r * 0.55, cy + 5, r * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+    }
+
+    // 远处山脊上的灯火（入夜才亮）
+    if (k.town > 0.02) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, k.town * 0.9));
+      ctx.fillStyle = '#ffd79a';
+      for (var L = 0; L < SKY_LIGHTS.length; L++) {
+        var lt = SKY_LIGHTS[L];
+        ctx.beginPath();
+        ctx.arc(lt.x, lt.y, lt.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // 两层山：远山沉默一些，近山压在最下面
+    ctx.fillStyle = k.far;
+    ctx.beginPath();
+    ctx.moveTo(0, SKY_H);
+    ctx.lineTo(0, SKY_H * 0.8);
+    ctx.lineTo(SKY_W * 0.2, SKY_H * 0.69);
+    ctx.lineTo(SKY_W * 0.4, SKY_H * 0.81);
+    ctx.lineTo(SKY_W * 0.58, SKY_H * 0.71);
+    ctx.lineTo(SKY_W * 0.78, SKY_H * 0.83);
+    ctx.lineTo(SKY_W, SKY_H * 0.75);
+    ctx.lineTo(SKY_W, SKY_H);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = k.near;
+    ctx.beginPath();
+    ctx.moveTo(0, SKY_H);
+    ctx.lineTo(0, SKY_H * 0.93);
+    ctx.lineTo(SKY_W * 0.22, SKY_H * 0.86);
+    ctx.lineTo(SKY_W * 0.48, SKY_H * 0.94);
+    ctx.lineTo(SKY_W * 0.7, SKY_H * 0.87);
+    ctx.lineTo(SKY_W, SKY_H * 0.92);
+    ctx.lineTo(SKY_W, SKY_H);
+    ctx.closePath();
+    ctx.fill();
+
+    viewTex.needsUpdate = true;
+  }
+
+  function skyHourNow() {
+    if (skyHourOverride >= 0) return skyHourOverride;
+    // 和房间其它地方共用一个「假装现在几点」的测试开关
+    if (typeof window.__COZY_HOUR === 'number') return window.__COZY_HOUR;
+    var d = new Date();
+    return d.getHours() + d.getMinutes() / 60;
+  }
+
+  // 每十分钟一档；手动点了「夜晚 / 白天」按钮时窗外也跟着切，
+  // 不然下午三点点夜晚，屋里黑了窗外还是大太阳。
+  function updateSky(force) {
+    var explicit = skyHourOverride >= 0 || typeof window.__COZY_HOUR === 'number';
+    var h = skyHourNow();
+    var dark = nightTarget > 0.5;
+    if (!explicit) {
+      if (dark && !(h >= 19.4 || h < 5.6)) h = 22;
+      else if (!dark && (h >= 19.4 || h < 5.6)) h = 12;
+    }
+    var key = Math.round(h * 6) + '|' + (dark ? 1 : 0);
+    if (!force && key === skyKey) return false;
+    skyKey = key;
+    drawSky(h);
+    return true;
+  }
+
   var viewMat = new T.MeshBasicMaterial({ map: viewTex });
   var viewPlane = new T.Mesh(new T.PlaneGeometry(3.0, 2.4), viewMat);
   viewPlane.position.set((WIN.x1 + WIN.x2) / 2, (WIN.y1 + WIN.y2) / 2, -0.4);
   scene.add(viewPlane);
+  updateSky(true);
 
   // curtains
   function curtain(x, flip) {
@@ -273,6 +457,8 @@
       bg: 0xfff4ec,
       viewTint: 0xffffff,
       windowLight: 2.2,
+      windowColor: 0xffd9a8,
+      glowColor: 0xffb877,
       dust: 0.38,
       glow: 0.3,
     },
@@ -284,8 +470,11 @@
       keyI: 0.5,
       fillI: 0.14,
       bg: 0x5a4666,
-      viewTint: 0x7d8cc6,
+      // 窗外风景现在由 canvas 自己画昼夜，这层只留一点点冷色，不要把它压暗
+      viewTint: 0xeef2ff,
       windowLight: 1.1,
+      windowColor: 0x9db4ff,
+      glowColor: 0xa8bcff,
       dust: 0.24,
       glow: 0.5,
     },
@@ -302,6 +491,10 @@
   var nightBg = new T.Color(MODES.night.bg);
   var dayTint = new T.Color(MODES.day.viewTint);
   var nightTint = new T.Color(MODES.night.viewTint);
+  var dayWinC = new T.Color(MODES.day.windowColor);
+  var nightWinC = new T.Color(MODES.night.windowColor);
+  var dayGlowC = new T.Color(MODES.day.glowColor);
+  var nightGlowC = new T.Color(MODES.night.glowColor);
 
   function lerp(a, b, t) {
     return a + (b - a) * t;
@@ -320,8 +513,10 @@
     fill.intensity = lerp(MODES.day.fillI, MODES.night.fillI, t) * (0.7 + weatherLight * 0.3);
     viewMat.color.copy(dayTint).lerp(nightTint, t).multiply(weatherTint);
     windowLight.intensity = lerp(MODES.day.windowLight, MODES.night.windowLight, t) * (0.6 + weatherLight * 0.4);
+    windowLight.color.copy(dayWinC).lerp(nightWinC, t);
     dustMat.opacity = lerp(MODES.day.dust, MODES.night.dust, t) * weatherLight;
     winGlow.material.opacity = lerp(MODES.day.glow, MODES.night.glow, t);
+    winGlow.material.color.copy(dayGlowC).lerp(nightGlowC, t);
 
     for (var i = 0; i < lamps.length; i++) {
       var L = lamps[i];
@@ -409,6 +604,12 @@
     updateModes(dt);
     updateDust(dt);
     updateParallax(dt);
+    // 窗外天色：5 秒看一次，真正重画只在十分钟一档时发生，几乎不花性能
+    skyClock += dt;
+    if (skyClock >= 5) {
+      skyClock = 0;
+      updateSky();
+    }
   }
 
   // ------------------------------------------------------------------ weather
@@ -448,6 +649,7 @@
     setParallax: setParallax,
     setNight: function (on) {
       nightTarget = on ? 1 : 0;
+      updateSky(true);
     },
     getNight: function () {
       return nightT;
@@ -455,6 +657,13 @@
     isNight: function () {
       return nightTarget > 0.5;
     },
+    // 窗外风景：按真实时钟重画；传小时数就强制画那一刻（调试/截图用）
+    updateSky: updateSky,
+    setSkyHour: function (hour) {
+      skyHourOverride = (hour === null || hour === undefined || hour < 0) ? -1 : (Number(hour) % 24);
+      return updateSky(true);
+    },
+    getSkyHour: function () { return skyHourNow(); },
     setWeather: setWeather,
     getWeather: function () {
       return weatherKind;
