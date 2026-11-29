@@ -3664,6 +3664,7 @@
           if (!phoneEl) return;
           phoneEl.querySelector('.dsh-phone-home').classList.add('hidden');
           phoneEl.querySelector('.dsh-phone-ach').classList.add('hidden');
+          phoneEl.querySelectorAll('[data-page]').forEach(function (p) { p.classList.add('hidden'); });
           phoneEl.querySelector('.dsh-phone-chat').classList.remove('hidden');
           setPhoneTitle('她');
           phoneEl.querySelector('.dsh-phone-back').classList.add('show');
