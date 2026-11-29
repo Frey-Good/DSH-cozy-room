@@ -228,6 +228,7 @@ export function createWatch(deps) {
         if (line && line.ok && line.text) {
           patch.herLine = line.text;
           patch.herLineAt = Date.now();
+          if (line.stance) patch.herStance = line.stance;
         }
       } catch (e) {
         patch.herLineError = String(e && e.message);
@@ -241,6 +242,7 @@ export function createWatch(deps) {
       digest: d.ok ? d.digest : null,
       digestError: d.ok ? null : (d.message || d.reason),
       herLine: saved.herLine || '',
+      herStance: saved.herStance || '',
       hasSub: !!info.hasSub,
       subReason: info.subReason || '',
       charged: charged || 0,
@@ -301,6 +303,7 @@ export function createWatch(deps) {
       video: r.video,
       digest: r.digest,
       herLine: r.herLine,
+      herStance: r.herStance,
       charged: r.charged,
       balance: r.balance,
       selfToday: used + 1,

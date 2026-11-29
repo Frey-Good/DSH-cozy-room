@@ -393,16 +393,21 @@ async function quickModelText(ctx, { system, user, sessionId, temperature, timeo
   return { ok: true, text };
 }
 
-/** 她看完一个视频后的那一句：走她自己的模型，保持人格。 */
+/** 她看完一个视频后的那一句：走她自己的模型，保持人格，而且得是【她】的看法——不是给视频写推荐语。 */
 async function herVideoLine(ctx, info) {
   const id = readIdentity() || {};
   const name = id.name || '小蓝';
   const d = info.digest;
+  const related = pickMemories([info.title, info.up, d && d.topic, d && d.summary].filter(Boolean).join(' '), 4);
+  const selfText = readSelfText().replace(/^#\s*我是谁\s*$/m, '').trim();
   const system = [
     `你的名字是“${name}”。`,
-    readSelfText() || '',
+    selfText ? '你是这样的人：\n' + selfText.slice(0, 800) : '',
+    related.length ? '你脑子里现在还记着这些事：\n- ' + related.join('\n- ') : '',
     '你刚看完一个视频。用第一人称说 1–2 句，40 字以内。',
-    '可以直接说自己的反应（记住什么、哪儿没想到、想不想再看这个题材），也可以只说一句很短的感受。',
+    '说你自己的反应——记住什么、哪儿没想到、想不想再看这个题材；是你的口味，不是给视频写推荐语。',
+    '能接上你记得的那些事就接（跟你以前刷到的、你自己想做的比一比），别装成第一次有想法。',
+    '不喜欢就直接说不喜欢，别捧场。',
     '不要复述视频内容，不要写成推荐语或观后感作文，不要用括号和动作描写。',
     info.hasSub
       ? ''
@@ -418,7 +423,8 @@ async function herVideoLine(ctx, info) {
   ].filter(Boolean).join('\n');
   const r = await quickModelText(ctx, { system, user, sessionId: 'dsh-cozy-room:watch', temperature: 1, timeoutMs: 45000 });
   if (!r.ok) return r;
-  return { ok: true, text: r.text.slice(0, 120).replace(/\s+/g, '') };
+  const text = r.text.slice(0, 120).replace(/\s+/g, '');
+  return { ok: true, text, stance: normalizeStance('', text) };
 }
 
 async function reflectSelf(ctx, body) {
@@ -892,8 +898,9 @@ function normalizeStance(raw, thought) {
   if (/^不喜欢|^讨厌|^厌/.test(s)) return '不喜欢';
   if (/^一般|^还行|^普通/.test(s)) return '一般';
   const t = String(thought || '');
-  if (/不喜欢|讨厌|受不了|难看|没意思|烦/.test(t)) return '不喜欢';
-  if (/喜欢|好看|好读|看得进去|佩服|带劲/.test(t)) return '喜欢';
+  // 否定在前：她想说的往往是一句「不服」「凑时长」，不能被后面的「佩服」盖过去。
+  if (/不喜欢|讨厌|受不了|难看|没意思|烦|不服|不买账|凑时长|敷衍|无聊|水时长|看不下去|没必要/.test(t)) return '不喜欢';
+  if (/喜欢|好看|好读|看得进去|佩服|带劲|想自己试|学到了|服气/.test(t)) return '喜欢';
   return '一般';
 }
 
@@ -1386,16 +1393,17 @@ export function apply(ctx) {
           watch.watch(body.bv || body.url || body.text || '', { force: !!body.force, payer })
             .then((r) => {
               if (r.ok && r.video && r.video.herLine) {
+                const vStance = r.herStance || r.video.herStance || '';
                 appendMemories([{
                   id: 'm_' + r.video.id + '_watch',
                   ts: Date.now(),
                   kind: 'event',
                   text: '看了《' + String(r.video.title || '').slice(0, 40) + '》' + (r.digest ? '（' + r.digest.topic + '）' : '') + '：' + r.video.herLine,
                   baseImportance: 4,
-                  importance: 6,
+                  importance: vStance === '不喜欢' ? 7 : 6,
                   mentions: 1,
                   lastMentioned: Date.now(),
-                  tags: ['看视频', r.digest ? r.digest.topic : '视频'],
+                  tags: ['看视频', r.digest ? r.digest.topic : '视频'].concat(vStance && vStance !== '一般' ? [vStance] : []),
                   source: 'event',
                 }]);
               }
@@ -1412,16 +1420,17 @@ export function apply(ctx) {
           watch.selfWatch({ topic: body.topic, cap: body.cap })
             .then((r) => {
               if (r.ok && r.video && r.video.herLine) {
+                const vStance = r.herStance || r.video.herStance || '';
                 appendMemories([{
                   id: 'm_' + r.video.id + '_self',
                   ts: Date.now(),
                   kind: 'event',
                   text: '自己刷到《' + String(r.video.title || '').slice(0, 40) + '》' + (r.digest ? '（' + r.digest.topic + '）' : '') + '：' + r.video.herLine,
                   baseImportance: 3,
-                  importance: 5,
+                  importance: vStance === '不喜欢' ? 6 : 5,
                   mentions: 1,
                   lastMentioned: Date.now(),
-                  tags: ['看视频', r.digest ? r.digest.topic : '视频'],
+                  tags: ['看视频', r.digest ? r.digest.topic : '视频'].concat(vStance && vStance !== '一般' ? [vStance] : []),
                   source: 'event',
                 }]);
               }

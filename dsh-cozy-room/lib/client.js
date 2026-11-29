@@ -3254,7 +3254,8 @@
         } else {
           html += '<p style="font-size:12px;color:#9a9a9a;margin-top:6px">还没整理（没字幕的话只能看简介）。</p>';
         }
-        if (v.herLine) html += '<p style="font-size:12px;color:#2b7a4b;margin-top:8px">她说：' + esc(v.herLine) + '</p>';
+        if (v.herLine) html += '<p style="font-size:12px;color:#2b7a4b;margin-top:8px">她说：' + esc(v.herLine) +
+          (v.herStance && v.herStance !== '一般' ? ' <span class="dsh-diary-chip">' + (v.herStance === '喜欢' ? '👍 喜欢' : '👎 不喜欢') + '</span>' : '') + '</p>';
         card.innerHTML = html;
         host.appendChild(card);
         // 打开源视频：宿主用系统浏览器打开；退路是复制链接
