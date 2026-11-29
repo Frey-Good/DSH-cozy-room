@@ -158,6 +158,26 @@ export function createDaily(deps) {
     }
 
     out.sort((a, b) => a.t - b.t);
+    return mergeMoneyEvents(out);
+  }
+
+  /**
+   * 同一个数额、同一句话的零花钱在半小时内连着好几笔（ta 连着点打赏）
+   * 合成一条：+35 块 ×7。不合并 timeline 会被这种记录刷满。
+   */
+  function mergeMoneyEvents(list) {
+    const out = [];
+    for (const e of list) {
+      if (e.kind !== 'money' || e.muted) { out.push(e); continue; }
+      const prev = out.slice().reverse().find((x) => x.kind === 'money' && !x.muted &&
+        x.title === e.title && Math.sign(x.amount) === Math.sign(e.amount) && e.t - x.t <= 30 * 60 * 1000);
+      if (!prev) { out.push(Object.assign({}, e, { times: 1 })); continue; }
+      prev.amount += e.amount;
+      prev.times += 1;
+      prev.detail = (prev.amount < 0 ? '-' : '+') + Math.abs(prev.amount) + ' 块';
+      prev.t = Math.min(prev.t, e.t);
+    }
+    out.sort((a, b) => a.t - b.t);
     return out;
   }
 
@@ -199,7 +219,7 @@ export function createDaily(deps) {
     for (const e of events) {
       if (e.muted) continue;
       if (e.kind === 'money') {
-        md.push(`- ${hhmm(e.t)} ${e.icon || ''} 零花钱 ${e.detail}${e.title ? '（' + e.title + '）' : ''}`);
+        md.push(`- ${hhmm(e.t)} ${e.icon || ''} 零花钱 ${e.detail}${e.times > 1 ? ' ×' + e.times : ''}${e.title ? '（' + e.title + '）' : ''}`);
         continue;
       }
       const bits = [hhmm(e.t), e.icon || '', e.title || ''].filter(Boolean).join(' ');
@@ -274,35 +294,57 @@ export function createDaily(deps) {
   }
 
   function parseComposed(text) {
-    let body = String(text || '').trim();
-    let title = '';
-    let share = '';
+    let body = String(text || '').trim()
+      .replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
     let memories = [];
-    const memSplit = body.split(/\n\s*-{2,}\s*记忆\s*-*\s*\n/);
-    if (memSplit.length > 1) {
-      body = memSplit[0];
-      memories = memSplit.slice(1).join('\n').split('\n')
-        .map((l) => l.replace(/^\s*[-*·]\s*/, '').trim())
-        .filter((l) => l.length >= 6 && l.length <= 120)
+
+    // 记忆块写在最前面（放末尾时 flash 级模型经常直接漏掉）。
+    // 两种标法都认：新的「记忆：」开头的段，和旧的「--- 记忆 ---」分隔。
+    const patterns = [
+      /(?:^|\n)[ \t]*[-*#·]*[ \t]*记[ \t]*忆[ \t]*[:：]?[ \t]*\n([\s\S]*?)(?=\n[ \t]*(?:题|标题)[ \t]*[:：]|\n[ \t]*想跟|$)/,
+      /(?:^|\n)[ \t]*-{2,}[ \t]*记[ \t]*忆[ \t]*-*[ \t]*\n([\s\S]*?)(?=\n[ \t]*(?:题|标题)[ \t]*[:：]|\n[ \t]*想跟|$)/,
+      /(?:^|\n)[ \t]*-{2,}[ \t]*记[ \t]*忆[ \t]*-*[ \t]*\n([\s\S]*)$/,
+    ];
+    for (const re of patterns) {
+      const m = re.exec(body);
+      if (!m) continue;
+      memories = m[1].split('\n')
+        .map((l) => l.replace(/^\s*[-*·\d]+[.、)]?\s*/, '').trim())
+        .filter((l) => l.length >= 6 && l.length <= 140 && !/^记\s*忆/.test(l))
         .slice(0, 3);
+      body = body.replace(m[0], '\n');
+      break;
     }
-    const shareSplit = body.split(/\n\s*想跟(?:他|她|ta|Ta|TA)\s*说\s*[:：]\s*/i);
-    if (shareSplit.length > 1) {
-      const tail = shareSplit.slice(1).join('\n').trim().split('\n').filter(Boolean)[0] || '';
-      share = clip(tail.replace(/^[-*·]\s*/, ''), 120);
-      body = shareSplit[0];
+
+    let share = '';
+    const shareMatch = /(?:^|\n)[ \t]*想跟(?:他|她|ta|Ta|TA)\s*说\s*[:：]\s*(.*)(?:\n|$)/i.exec(body);
+    if (shareMatch) {
+      share = clip(shareMatch[1].replace(/^[-*·]\s*/, ''), 120);
+      body = body.replace(shareMatch[0], '\n');
     }
-    const titleMatch = /^题\s*[:：]\s*(.+)$/m.exec(body);
+
+    let title = '';
+    const titleMatch = /(?:^|\n)[ \t]*(?:题|标题)[ \t]*[:：]\s*(.+)(?:\n|$)/.exec(body);
     if (titleMatch) {
       title = clip(titleMatch[1], 24);
-      body = body.replace(titleMatch[0], '');
+      body = body.replace(titleMatch[0], '\n');
     }
+
     const note = body
       .split('\n').map((l) => l.replace(/^#+\s*/, '').replace(/^[-*·]\s*/, '').trimEnd()).join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
     if (!title) title = clip(note.split(/[。！？\n]/)[0] || '这一天', 18);
     return { title, note, share, memories };
+  }
+
+  function parseMemoryLines(text) {
+    return String(text || '')
+      .replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '')
+      .split('\n')
+      .map((l) => l.replace(/^\s*(?:[-*·]|\d+[.、)])\s*/, '').trim())
+      .filter((l) => l.length >= 8 && l.length <= 140 && !/^记\s*忆/.test(l))
+      .slice(0, 3);
   }
 
   async function composeDay(day, opts = {}) {
@@ -319,16 +361,16 @@ export function createDaily(deps) {
       '写今天的日记：第一人称，只写给自己看，不是汇报给 ta，也不是任务总结。',
       '规则：',
       '- 200–320 字，分 2–3 段，段间空一行。',
-      '- 只挑今天真正留得下的一两件事写，写当时的感受、闪过什么念头；不重要的事不必都写。',
-      '- 不要罗列，不要写「今天完成了」「收获很多」这种总结腔；不要 emoji、不要 markdown 标题、不要写日期。',
+      '- 别按事情清单顺下来。挑一件今天真正留得住的，写她当时在做什么、看见什么、心里怎么过的；可以顺口带过另一件。',
+      '- 不要写「今天完成了」「收获很多」这种总结腔；不要 emoji、不要 markdown 标题、不要写日期。',
       '- 可以不高兴、可以走神、可以承认没做成什么；不要硬凑积极。',
-      '输出格式严格照下面来（不要多余的解释）：',
+      '输出格式严格照这个顺序来，不要任何多余的话：',
+      '记忆：',
+      '- <30–60 字，第一人称，从今天提炼出的一条事实或变化>',
+      '- <同上，1–3 条，先把这一段写完>',
       '题：<8–14 个字，像人会写的题目>',
       '<日记正文>',
-      '',
       '想跟他说：<一句你今晚也许想跟他说的话；没有就留空，只写这四个字加冒号>',
-      '--- 记忆 ---',
-      '- <30–60 字、第一人称、从今天提炼出的一条事实或变化；最多 3 条>',
     ].filter(Boolean).join('\n');
 
     const s = summarize(events);
@@ -357,6 +399,22 @@ export function createDaily(deps) {
       parsed = { title: dayLabel(day).replace(/\s.*$/, '') + ' 的一天', note: fallbackNote(events), share: '', memories: [] };
       model = 'fallback';
       logger?.warn?.('[dsh-cozy-room] daily compose failed: ' + String((r && (r.reason || r.message)) || 'empty') + ' (used fallback)');
+    } else if (!parsed.memories.length) {
+      // flash 级模型常把「记忆」那段丢掉。日记已经有正文了，单独再问一次，
+      // 只让它输出 1–3 条记忆——比整篇重写便宜得多。
+      try {
+        const mem = await composeModel({
+          system: [
+            '把下面这篇日记提炼成 1–3 条记忆。',
+            '第一人称，每条 30–60 字，写一条具体的事实或变化（她注意到了什么、想做什么、对什么改了看法）。',
+            '每行一条，以「- 」开头；不要解释，不要重复日记句子。',
+          ].join('\n'),
+          user: parsed.note,
+        });
+        if (mem && mem.ok) {
+          parsed.memories = parseMemoryLines(mem.text);
+        }
+      } catch { /* 提炼失败就不进记忆，日记照样留着 */ }
     }
 
     const memories = parsed.memories.map((text, i) => ({
@@ -418,7 +476,12 @@ export function createDaily(deps) {
     const day = dayKeyOf(now.getTime());
     const minutes = now.getHours() * 60 + now.getMinutes();
     if (minutes < 23 * 60 + 40) return null;
-    if (readDay(day)) return null;
+    const rec = readDay(day);
+    if (rec) {
+      // 白天手动写过一篇草稿的话，晚上这一篇要盖掉它——不然今天的日记只到中午。
+      const earlyDraft = !!rec.manual && Number(rec.writtenAt || 0) < new Date(day + 'T20:00:00').getTime();
+      if (!earlyDraft) return null;
+    }
     if (!collectEvents(day).length) return null;
     if ((autoTried[day] || 0) >= 2) return null;
     autoTried[day] = (autoTried[day] || 0) + 1;

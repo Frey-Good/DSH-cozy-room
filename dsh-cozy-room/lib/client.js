@@ -3554,7 +3554,7 @@
                 '<span class="t">' + ('0' + t.getHours()).slice(-2) + ':' + ('0' + t.getMinutes()).slice(-2) + '</span>' +
                 '<span class="i">' + esc(e.icon || '·') + '</span>' +
                 '<span class="b"><b>' + esc(e.title || '') + '</b>' +
-                (e.detail ? '<small>' + esc(e.detail) + '</small>' : '') + '</span>';
+                (e.detail ? '<small>' + esc(e.detail + (e.times > 1 ? ' ×' + e.times : '')) + '</small>' : '') + '</span>';
               body.appendChild(row);
             });
           }
