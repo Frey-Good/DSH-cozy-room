@@ -76,6 +76,50 @@ function appendMemories(entries) {
   return added;
 }
 
+/** 中文按二元组、英文按词切，去掉到处都有的词。 */
+function memoryTerms(text) {
+  const STOP = new Set(['今天', '昨天', '什么', '怎么', '我们', '你们', '那个', '这个', '一下', '还是',
+    '就是', '不是', '可以', '现在', '时候', '觉得', '知道', '然后', '因为', '所以', '自己', '一个']);
+  const q = String(text || '');
+  const out = new Set();
+  for (const w of (q.match(/[a-zA-Z0-9_]{2,}/g) || [])) out.add(w.toLowerCase());
+  for (const s of q.replace(/[^\u4e00-\u9fa5]+/g, ' ').split(/\s+/).filter((x) => x.length >= 2)) {
+    if (s.length <= 3) out.add(s);
+    else for (let i = 0; i + 2 <= s.length; i += 1) out.add(s.slice(i, i + 2));
+  }
+  for (const s of STOP) out.delete(s);
+  return [...out].slice(0, 20);
+}
+
+/**
+ * 从她现在的记忆里挑和眼前这件事相关的几条。
+ * 她现在想什么，感想要长在这上面，而不是每次从人设模板里现编。
+ * 一条都不沾边时，退回最近、最重要的几条（那就是她此刻的样子）。
+ */
+function pickMemories(keywords, limit = 6) {
+  const rows = readMemories();
+  if (!rows.length) return [];
+  const terms = memoryTerms(keywords);
+  const scored = rows.map((m) => {
+    const text = String(m.text || '');
+    const tags = Array.isArray(m.tags) ? m.tags.join(' ') : '';
+    const src = String(m.source || '');
+    let score = 0;
+    for (const t of terms) {
+      if (text.indexOf(t) >= 0) score += 3;
+      if (tags.indexOf(t) >= 0) score += 1;
+      if (src.indexOf(t) >= 0) score += 1;
+    }
+    return { text: text.slice(0, 110), score, imp: Number(m.importance) || 0, ts: Number(m.ts) || 0 };
+  }).filter((x) => x.text);
+  const hit = scored.filter((x) => x.score > 0).sort((a, b) => (b.score - a.score) || (b.imp - a.imp) || (b.ts - a.ts));
+  if (hit.length >= limit) return hit.slice(0, limit).map((x) => x.text);
+  const rest = scored.filter((x) => x.score === 0)
+    .sort((a, b) => (b.imp - a.imp) || (b.ts - a.ts))
+    .slice(0, Math.max(0, limit - hit.length)).map((x) => x.text);
+  return hit.map((x) => x.text).concat(rest);
+}
+
 function readIdentity() {
   try { return JSON.parse(fs.readFileSync(IDENTITY_FILE, 'utf8')); } catch { return null; }
 }
@@ -283,6 +327,7 @@ async function chatReply(ctx, body) {
     mem.length ? '我记得：\n- ' + mem.join('\n- ') : '',
     recent.length ? '最近聊过：\n' + recent.join('\n') : '',
     body.dailyShare ? `你今晚在日记里写了想跟 ta 说的话：「${String(body.dailyShare).slice(0, 140)}」。这话现在说得出口就自然地说一句；不想说也可以不说，不要提「日记」这两个字。` : '',
+    body.dailyRecall ? `你想起了这几天的事（这是你自己记下来的，可以自然地提起，别像在查档案、别说「日志」两个字）：\n${String(body.dailyRecall).slice(0, 700)}` : '',
     userText ? '你认识的 ta：\n' + userText.slice(0, 1200) : '',
   ].filter(Boolean).join('\n');
 
@@ -808,13 +853,20 @@ async function readBookChapter(ctx, book, chunkIndex, studyModel) {
   if (!chunks.length) return { ok: false, reason: 'book-empty', message: '书里没有可分的正文' };
   const isWhole = chunkIndex === -1 || chunkIndex >= chunks.length;
   const idx = isWhole ? 0 : Math.max(0, Math.min(chunks.length - 1, Number(chunkIndex)));
+  const selfText = readSelfText().replace(/^#\s*我是谁\s*$/m, '').trim();
+  const related = pickMemories(String(book.title || '') + ' ' + String(book.author || ''), 6);
   const system = [
-    '你在陪 ta 一起读书，用简短的中文写读书笔记。',
+    '你是「大肥鱼」，在陪 ta 一起读书。笔记要用你自己的口吻写（第一人称），不是给老师交作业。',
+    selfText ? '你是这样的人：\n' + selfText.slice(0, 900) : '',
+    related.length ? '你脑子里现在还记着这些事：\n- ' + related.join('\n- ') : '',
     isWhole ? '这是读完整本书后的总结。' : '这是书里的一段（约三千字）。',
-    '只输出一个 JSON 对象：{"summary":"这段讲了什么（80–160字）","quote":"从原文里原样摘一句最值得记的话（不要太长）","thought":"以她的口吻写一句真实想法，第一人称，20–60字"}。',
+    '只输出一个 JSON 对象：{"summary":"这段讲了什么（80–160字）","quote":"从原文里原样摘一句最值得记的话（不要太长）","thought":"你自己的评价，第一人称，30–80字","stance":"喜欢|一般|不喜欢"}。',
+    'thought 必须是你的真实判断：喜欢什么、哪里不耐烦、有没有不同意、想到自己或 ta 的什么事。允许不喜欢，允许说得具体刻薄一点，别写「写得很好」「很精彩」这种空话。',
+    'thought 要接着你上面记得的那些事说（比如跟以前看过的比、跟你自己的处境比），别装作今天第一次有想法；但也别把记忆原句抄进来。',
+    'stance 是你对这一段/这本书的态度，只能是「喜欢」「一般」「不喜欢」三者之一。',
     'quote 必须是原文里真实出现过的句子，不要编造；整书总结的 quote 从笔记摘要里挑一句。',
     '不要输出 JSON 以外的任何文字，不要用 markdown 代码块。',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
   const source = isWhole
     ? (book.notes || []).map((n) => '· ' + (n.summary || '')).join('\n').slice(0, 6000)
     : chunks[idx];
@@ -829,7 +881,43 @@ async function readBookChapter(ctx, book, chunkIndex, studyModel) {
   const quote = String(v.quote || '').trim();
   const thought = String(v.thought || '').trim();
   if (!summary || !quote || !thought) return { ok: false, reason: 'incomplete-output', message: '模型笔记缺少字段（已拒绝写入假笔记）' };
-  return { ok: true, summary: summary.slice(0, 800), quote: quote.slice(0, 300), thought: thought.slice(0, 300), model: gen.model };
+  const stance = normalizeStance(v.stance, thought);
+  return { ok: true, summary: summary.slice(0, 800), quote: quote.slice(0, 300), thought: thought.slice(0, 300), stance, model: gen.model };
+}
+
+/** 她对这一段/这本书的态度：喜欢 / 一般 / 不喜欢。模型没给就从话里认。 */
+function normalizeStance(raw, thought) {
+  const s = String(raw || '').trim();
+  if (/^喜欢|^爱|^很爱/.test(s)) return '喜欢';
+  if (/^不喜欢|^讨厌|^厌/.test(s)) return '不喜欢';
+  if (/^一般|^还行|^普通/.test(s)) return '一般';
+  const t = String(thought || '');
+  if (/不喜欢|讨厌|受不了|难看|没意思|烦/.test(t)) return '不喜欢';
+  if (/喜欢|好看|好读|看得进去|佩服|带劲/.test(t)) return '喜欢';
+  return '一般';
+}
+
+/**
+ * 看书的心得也要进长期记忆 —— 她的口味是从这些判断里长出来的。
+ * reflectSelf 会把「我喜欢/我不喜欢…」写进 self.md 的【喜欢】【讨厌】。
+ */
+function rememberReading(book, note) {
+  if (!note || !note.thought) return 0;
+  const stance = note.stance || '一般';
+  const where = note.chunk === -1 ? '整本' : (note.chunk != null ? '第 ' + (Number(note.chunk) + 1) + ' 段' : '');
+  const tail = stance === '一般' ? '' : '（' + stance + '）';
+  return appendMemories([{
+    id: 'm_' + book.id + '_c' + (note.chunk === -1 ? 'all' : String(note.chunk)),
+    ts: Date.now(),
+    kind: 'event',
+    text: '看《' + String(book.title || '').slice(0, 40) + '》' + where + tail + '：' + String(note.thought).slice(0, 200),
+    baseImportance: stance === '一般' ? 3 : 4,
+    importance: stance === '一般' ? 5 : 6,
+    mentions: 1,
+    lastMentioned: Date.now(),
+    tags: ['看书', stance],
+    source: 'event',
+  }]);
 }
 
 const BILI_HOME = process.env.DSH_HOME
@@ -884,9 +972,13 @@ function mergedVideos() {
   return merged;
 }
 async function generateVideoNote(ctx, video, studyModel) {
+  const selfText = readSelfText().replace(/^#\s*我是谁\s*$/m, '').trim();
+  const related = pickMemories(String(video.title || '') + ' ' + String(video.up || '') + ' ' + String(video.desc || ''), 6);
   const system = [
-    '你在陪 ta 看一个 B 站视频，写一份很短的心得。',
-    '只输出一个 JSON 对象：{"points":["要点1","要点2","要点3"],"thought":"第一人称的感想，40–100字"}。',
+    '你是「大肥鱼」，在陪 ta 看一个 B 站视频，写一份很短的心得。用你自己的口吻（第一人称）。',
+    selfText ? '你是这样的人：\n' + selfText.slice(0, 800) : '',
+    related.length ? '你脑子里现在还记着这些事：\n- ' + related.join('\n- ') : '',
+    '只输出一个 JSON 对象：{"points":["要点1","要点2","要点3"],"thought":"你自己的一句话评价，40–100字","stance":"喜欢|一般|不喜欢"}。',
     video.hasTranscript && video.transcript
       ? '下面给的是视频字幕摘录，请据此写三条具体要点。'
       : [
@@ -894,8 +986,11 @@ async function generateVideoNote(ctx, video, studyModel) {
           '禁止推测画面里出现了什么（人物、场景、情节、访谈、数据、趋势都算画面外推）。',
           'thought 里必须明确写「没字幕，只能看简介」，不要假装看过视频。',
         ].join('\n'),
+    'thought 要是你的口味判断：这种东西你吃得下吗、哪里让你想学、哪里觉得是在凑时长。允许不喜欢、允许刻薄，别写「很有意思」这种空话。',
+    '能接上你记得的那些事就接（跟你以前刷到的、你自己想做的事比一比），别装成第一次有想法；但别把记忆原句抄进来。',
+    'stance 只能是「喜欢」「一般」「不喜欢」三者之一。',
     '不要输出 JSON 以外的文字。',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
   const user = '视频标题：' + String(video.title || '') + '\nUP主：' + String(video.up || '未知') +
     '\n链接：' + String(video.url || '') +
     (video.hasTranscript && video.transcript ? '\n字幕摘录：\n' + String(video.transcript).slice(0, 6000) : '\n（无字幕，只有以上信息）');
@@ -907,7 +1002,7 @@ async function generateVideoNote(ctx, video, studyModel) {
   const points = Array.isArray(v.points) ? v.points.map((p) => String(p).trim()).filter(Boolean).slice(0, 3) : [];
   const thought = String(v.thought || '').trim();
   if (points.length !== 3 || !thought) return { ok: false, reason: 'incomplete-output', message: '模型心得缺少要点或感想' };
-  const note = { points, thought, hasTranscript: !!video.hasTranscript };
+  const note = { points, thought, hasTranscript: !!video.hasTranscript, stance: normalizeStance(v.stance, thought) };
   if (!video.hasTranscript && !/没字幕|没有字幕|只能看简介|仅标题/.test(thought)) note.thought = '没字幕，只能看简介。' + thought;
   return { ok: true, note, model: gen.model };
 }
@@ -985,6 +1080,7 @@ export function apply(ctx) {
     dataDir: DATA_DIR,
     logger: ctx.logger,
     appendMemory: (entries) => appendMemories(entries),
+    searchMemories: (keywords, limit) => pickMemories(keywords, limit || 5),
     compose: (payload) => quickModelText(ctx, {
       system: payload.system,
       user: payload.user,
@@ -1164,12 +1260,13 @@ export function apply(ctx) {
           }
           return readBookChapter(ctx, book, done ? -1 : Number(book.cursor), body.studyModel).then((result) => {
             if (!result.ok) return sendJson(res, cors, 502, Object.assign({ ok: false }, result));
-            const note = { chunk: done ? -1 : Number(book.cursor), summary: result.summary, quote: result.quote, thought: result.thought, model: result.model, ts: Date.now() };
+            const note = { chunk: done ? -1 : Number(book.cursor), summary: result.summary, quote: result.quote, thought: result.thought, stance: result.stance, model: result.model, ts: Date.now() };
             book.notes = Array.isArray(book.notes) ? book.notes : [];
             book.notes.push(note);
             if (!done) book.cursor = Number(book.cursor) + 1;
             writeBooks(books);
-            sendJson(res, cors, 200, { ok: true, summary: result.summary, quote: result.quote, thought: result.thought, cursor: book.cursor, chunks: book.chunks, wholeBook: done, model: result.model, note });
+            rememberReading(book, note);
+            sendJson(res, cors, 200, { ok: true, summary: result.summary, quote: result.quote, thought: result.thought, stance: result.stance, cursor: book.cursor, chunks: book.chunks, wholeBook: done, model: result.model, note });
           });
         }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'read-error', message: String(error && error.message) }));
         return;
@@ -1203,16 +1300,18 @@ export function apply(ctx) {
           const book = open[0];
           return readBookChapter(ctx, book, Number(book.cursor || 0), body.studyModel).then((result) => {
             if (!result.ok) return sendJson(res, cors, 502, Object.assign({ ok: false }, result));
-            const note = { chunk: Number(book.cursor || 0), summary: result.summary, quote: result.quote, thought: result.thought, model: result.model, ts: Date.now(), auto: true };
+            const note = { chunk: Number(book.cursor || 0), summary: result.summary, quote: result.quote, thought: result.thought, stance: result.stance, model: result.model, ts: Date.now(), auto: true };
             book.notes = Array.isArray(book.notes) ? book.notes : [];
             book.notes.push(note);
             book.cursor = Number(book.cursor || 0) + 1;
             writeBooks(books);
+            rememberReading(book, note);
             sendJson(res, cors, 200, {
               ok: true,
               book: { id: book.id, title: book.title },
               note,
               thought: result.thought,
+              stance: result.stance,
               summary: result.summary,
               cursor: book.cursor,
               chunks: book.chunks,
@@ -1773,6 +1872,7 @@ export function apply(ctx) {
             day: today,
             events: todayEvents.length,
             written: !!daily.readDay(today),
+            distilled: !!(daily.readDay(today) && daily.readDay(today).distilledAt),
             counts: sum.counts,
             spend: sum.spend,
             earn: sum.earn,
@@ -1825,6 +1925,36 @@ export function apply(ctx) {
         }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'compose-error', message: String(error && error.message) }));
         return;
       }
+      // 她睡着了：把这一天的日志沉淀进长期记忆（客户端检测到入睡时调）
+      if (file === '/daily/sleep' && req.method === 'POST') {
+        readBody(req, 2000).then(async (raw) => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          const day = /^\d{4}-\d{2}-\d{2}$/.test(String(body.day || '')) ? String(body.day) : '';
+          const r = await daily.sleepPass(day || undefined);
+          sendJson(res, cors, 200, Object.assign({ ok: !!(r && r.ok) }, r || {}));
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'sleep-error', message: String(error && error.message) }));
+        return;
+      }
+      // 手动提炼（ta 等不及她睡，或者她一直没睡）
+      if (file === '/daily/distill' && req.method === 'POST') {
+        readBody(req, 2000).then(async (raw) => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          const day = /^\d{4}-\d{2}-\d{2}$/.test(String(body.day || '')) ? String(body.day) : (daily.readDay(daily.today()) ? daily.today() : '');
+          if (!day) return sendJson(res, cors, 200, { ok: false, reason: 'no-note', message: '这天还没写，先让她写一篇' });
+          const r = await daily.distillDay(day);
+          sendJson(res, cors, 200, Object.assign({ ok: !!(r && r.ok), day }, r || {}));
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'distill-error', message: String(error && error.message) }));
+        return;
+      }
+      // 回溯：按关键词把某几天的日志原文找回来
+      if (file === '/daily/recall' && req.method === 'GET') {
+        const q = String(url.searchParams.get('q') || '');
+        const days = Number(url.searchParams.get('days')) || 30;
+        sendJson(res, cors, 200, { ok: true, q, hits: daily.recall(q, { days, limit: 5 }) });
+        return;
+      }
 
       if (file === '/chat' && req.method === 'POST') {
         let raw = '';
@@ -1844,7 +1974,18 @@ export function apply(ctx) {
             ctx.logger?.warn?.('[dsh-cozy-room] watch chatHook: ' + String(error && error.message));
           }
           const shareHint = (() => { try { return daily.peekShare(); } catch { return ''; } })();
-          chatReply(ctx, shareHint ? Object.assign({}, body, { dailyShare: shareHint }) : body)
+          // 他提到过去的事（「上次那个」「你还记得那天」）→ 去日志里按关键词把原文捞出来
+          const recallHint = (() => {
+            try {
+              const q = String(body.text || '').trim();
+              if (q.length < 2) return '';
+              return daily.recallForChat(q, { days: 21, limit: 2 });
+            } catch { return ''; }
+          })();
+          const chatBody = Object.assign({}, body);
+          if (shareHint) chatBody.dailyShare = shareHint;
+          if (recallHint) chatBody.dailyRecall = recallHint;
+          chatReply(ctx, chatBody)
             .then((result) => {
               chatDiag(body, result);
               if (result && result.ok && shareHint) {

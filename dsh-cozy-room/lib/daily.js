@@ -1,21 +1,25 @@
-// 她的日志（daily log）
+// 她的日志（daily log）—— 短期记忆
 //
-// 三件事：
-//   1. 从已有数据里「取」出她一天做了什么 —— 看书 / 看视频 / 零花钱 / 跟你聊天。
-//      不另存一份流水，避免和 books、watch/videos.json、purse.json 对不上。
-//   2. 晚上让她用第一人称写一篇日记（一次模型调用：题目 + 正文 + 想跟他说的话 + 记忆）。
-//   3. 从这篇日记里提炼 1–3 条记忆写进 memory.jsonl —— 日志于是成为她大脑的入口。
+// 分层（和 memory.jsonl 的长期记忆分开）：
+//   1. 日志：一天里她做过什么 —— 看书 / 看视频 / 零花钱 / 跟你聊天。
+//      事件从已有数据里「取」，不另存一份流水，避免和 books、watch/videos.json、purse.json 对不上。
+//   2. 那篇日记：她自己用第一人称写的一篇（短期记忆，只有翻手机才看到）。
+//   3. 长期记忆：**她睡着的时候**才把这一天提炼成 1–3 条写进 memory.jsonl；
+//      记忆里带 logDay 指回那一天，真要回溯时按关键词找回原文。
 //
 // 落盘：
 //   <dataDir>/daily/<day>.json   结构化（手机读这个）
 //   <dataDir>/daily/<day>.md     人能直接打开看的那一篇
 //
-// 没有任何定时器藏在这里；index.js 每分钟调一次 autoTick()。
+// 没有任何定时器藏在这里；index.js 每分钟调一次 autoTick()，她睡着时客户端报 /daily/sleep。
 import fs from 'node:fs';
 import path from 'node:path';
 
 const MAX_EVENTS_IN_PROMPT = 40;
 const NOTE_DIR_NAME = 'daily';
+// 一天写几遍、炼几遍都不设上限：ta 想让她写就再写一遍（覆盖同一篇），
+// 醒来又睡就再炼一次。去重靠记忆正文，不靠次数。
+const REDISTILL_MIN_NEW = 3;
 
 function pad(n) { return (n < 10 ? '0' : '') + n; }
 function dayKeyOf(ts) {
@@ -51,6 +55,7 @@ export function createDaily(deps) {
   const dataDir = deps.dataDir;
   const noteDir = path.join(dataDir, NOTE_DIR_NAME);
   const composeModel = deps.compose;
+  const searchMemories = typeof deps.searchMemories === 'function' ? deps.searchMemories : null;
   const appendMemory = typeof deps.appendMemory === 'function' ? deps.appendMemory : () => 0;
   const logger = deps.logger || null;
   const autoTried = Object.create(null);
@@ -228,8 +233,10 @@ export function createDaily(deps) {
     const s = summarize(events);
     md.push('', `零花钱：${s.earn ? '+' + s.earn + ' ' : ''}${s.spend ? '-' + s.spend + ' ' : ''}`.replace(/\s+$/, ''));
     if (Array.isArray(payload.memories) && payload.memories.length) {
-      md.push('', '## 进记忆', '');
+      md.push('', '## 进了长期记忆（睡觉时提炼）', '');
       for (const m of payload.memories) md.push('- ' + (m.text || ''));
+    } else {
+      md.push('', '## 还没进长期记忆', '', '等 ta 睡着的时候，这一天会提炼成一两条长期记忆。');
     }
     md.push('');
     fs.writeFileSync(path.join(noteDir, day + '.md'), md.join('\n'), 'utf8');
@@ -254,6 +261,8 @@ export function createDaily(deps) {
         earn: rec.earn || 0,
         writtenAt: rec.writtenAt || 0,
         memories: Array.isArray(rec.memories) ? rec.memories.length : 0,
+        distilled: !!rec.distilledAt,
+        distilledAt: rec.distilledAt || 0,
         share: rec.share || '',
       });
     }
@@ -347,27 +356,46 @@ export function createDaily(deps) {
       .slice(0, 3);
   }
 
+  const DISTILL_SYSTEM = [
+    '你在帮一个人把「这一天的日志」沉淀成长期记忆。',
+    '输出 1–3 条记忆：第一人称，每条 30–60 字。',
+    '每条只讲一件留得住的事：她注意到了什么、想做什么、对什么改了看法、跟 ta 之间发生了什么。',
+    '不要总结腔（如「今天很充实」），不要重复原句，不要写日期，不要解释，每行以「- 」开头。',
+  ].join('\n');
+
   async function composeDay(day, opts = {}) {
     const events = collectEvents(day);
     if (!events.length) return { ok: false, reason: 'empty-day', message: '这天没有记录' };
     if (!composeModel) return { ok: false, reason: 'model-missing' };
+    // 手动写（ta 在手机里点「让她写」）只写短期记忆；
+    // 夜里睡着那一次才顺带把长期记忆一起炼出来。
+    const askMemories = !opts.manual;
 
     const selfText = readText(path.join(dataDir, 'self.md')).replace(/^#\s*我是谁\s*$/m, '').trim();
     const userText = readText(path.join(dataDir, 'user.md')).replace(/^#\s*我认识的 ta\s*$/m, '').trim();
+    // 感想必须长在她现在的大脑上：把和今天这些事有关的记忆捞几条进来
+    const related = (() => {
+      if (typeof searchMemories !== 'function') return [];
+      try {
+        return searchMemories(events.map((e) => String(e.title || '') + ' ' + String(e.detail || '')).join(' '), 5) || [];
+      } catch { return []; }
+    })();
     const system = [
       '你在写一个人的日记。她的名字是「大肥鱼」。',
       selfText ? '她是这样的人：\n' + clip(selfText, 1200) : '',
       userText ? '她认识的 ta：\n' + clip(userText, 600) : '',
+      related.length ? '她脑子里现在还记着这些事：\n- ' + related.join('\n- ') : '',
       '写今天的日记：第一人称，只写给自己看，不是汇报给 ta，也不是任务总结。',
       '规则：',
       '- 200–320 字，分 2–3 段，段间空一行。',
       '- 别按事情清单顺下来。挑一件今天真正留得住的，写她当时在做什么、看见什么、心里怎么过的；可以顺口带过另一件。',
+      '- 接着她自己记得的那些事往下想（跟以前比、跟她想做的事比），别装作今天第一次有想法；但别把记忆原句抄进来。',
       '- 不要写「今天完成了」「收获很多」这种总结腔；不要 emoji、不要 markdown 标题、不要写日期。',
       '- 可以不高兴、可以走神、可以承认没做成什么；不要硬凑积极。',
       '输出格式严格照这个顺序来，不要任何多余的话：',
-      '记忆：',
-      '- <30–60 字，第一人称，从今天提炼出的一条事实或变化>',
-      '- <同上，1–3 条，先把这一段写完>',
+      askMemories ? '记忆：' : '',
+      askMemories ? '- <30–60 字，第一人称，从今天提炼出的一条事实或变化>' : '',
+      askMemories ? '- <同上，1–3 条，先把这一段写完>' : '',
       '题：<8–14 个字，像人会写的题目>',
       '<日记正文>',
       '想跟他说：<一句你今晚也许想跟他说的话；没有就留空，只写这四个字加冒号>',
@@ -399,17 +427,13 @@ export function createDaily(deps) {
       parsed = { title: dayLabel(day).replace(/\s.*$/, '') + ' 的一天', note: fallbackNote(events), share: '', memories: [] };
       model = 'fallback';
       logger?.warn?.('[dsh-cozy-room] daily compose failed: ' + String((r && (r.reason || r.message)) || 'empty') + ' (used fallback)');
-    } else if (!parsed.memories.length) {
+    } else if (askMemories && !parsed.memories.length) {
       // flash 级模型常把「记忆」那段丢掉。日记已经有正文了，单独再问一次，
       // 只让它输出 1–3 条记忆——比整篇重写便宜得多。
       try {
         const mem = await composeModel({
-          system: [
-            '把下面这篇日记提炼成 1–3 条记忆。',
-            '第一人称，每条 30–60 字，写一条具体的事实或变化（她注意到了什么、想做什么、对什么改了看法）。',
-            '每行一条，以「- 」开头；不要解释，不要重复日记句子。',
-          ].join('\n'),
-          user: parsed.note,
+          system: DISTILL_SYSTEM,
+          user: [parsed.note, '', '这天做过的事：', ...events.slice(0, MAX_EVENTS_IN_PROMPT).map(eventLine)].join('\n'),
         });
         if (mem && mem.ok) {
           parsed.memories = parseMemoryLines(mem.text);
@@ -417,10 +441,10 @@ export function createDaily(deps) {
       } catch { /* 提炼失败就不进记忆，日记照样留着 */ }
     }
 
-    const memories = parsed.memories.map((text, i) => ({
+    const memories = askMemories ? parsed.memories.map((text, i) => ({
       id: 'm_d_' + day + '_' + (i + 1),
       text,
-    }));
+    })) : [];
     const payload = {
       day,
       title: parsed.title,
@@ -436,29 +460,185 @@ export function createDaily(deps) {
       model,
       writtenAt: Date.now(),
       distilledAt: 0,
+      distillPasses: 0,
       manual: !!opts.manual,
     };
     writeDay(day, payload);
 
-    // 每天一篇日记顺手进记忆：日志就是她大脑的入口
+    // 睡着那一次写出来的日记，顺手就进长期记忆（一次调用解决两件事）
     if (memories.length) {
-      const added = appendMemory(memories.map((m) => ({
-        id: m.id,
-        ts: Date.now(),
-        kind: 'event',
-        text: m.text,
-        baseImportance: 3,
-        importance: 5,
-        mentions: 1,
-        lastMentioned: Date.now(),
-        tags: ['日志', day],
-        source: '日志',
-      })));
+      const added = appendLogMemories(day, memories);
       payload.distilledAt = Date.now();
+      payload.distillPasses = 1;
       payload.memoriesAdded = added;
       writeDay(day, payload);
     }
-    return { ok: true, day, title: payload.title, note: payload.note, share: payload.share, memories: payload.memories, model, counts: s.counts };
+    return { ok: true, day, title: payload.title, note: payload.note, share: payload.share, memories: payload.memories, model, counts: s.counts, distilled: !!payload.distilledAt };
+  }
+
+  /** 日志提炼出来的记忆，带 logDay 指回那一天（回溯时靠它找原文）。 */
+  function appendLogMemories(day, memories) {
+    // 一天可以写很多遍、炼很多遍：同样意思的一句就别再存一次了
+    const seen = new Set();
+    for (const line of readText(path.join(dataDir, 'memory.jsonl')).split('\n')) {
+      if (!line) continue;
+      try {
+        const t = String(JSON.parse(line).text || '').replace(/[\s，。、！？,.;:：；]/g, '');
+        if (t) seen.add(t);
+      } catch { /* ignore */ }
+    }
+    const fresh = memories.filter((m) => {
+      const key = String(m.text || '').replace(/[\s，。、！？,.;:：；]/g, '');
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (!fresh.length) return 0;
+    return appendMemory(fresh.map((m) => ({
+      id: m.id,
+      ts: Date.now(),
+      kind: 'event',
+      text: m.text,
+      baseImportance: 3,
+      importance: 5,
+      mentions: 1,
+      lastMentioned: Date.now(),
+      tags: ['日志', day],
+      source: '日志',
+      logDay: day,
+    })));
+  }
+
+  /**
+   * 睡着的时候，把这一天沉淀成长期记忆。
+   * 已经写过日记 → 只提炼；还没写 → 一次调用把日记和记忆一起写出来。
+   */
+  async function distillDay(day) {
+    const rec = readDay(day);
+    if (!rec) return { ok: false, reason: 'no-note', day };
+    if (rec.distilledAt) return { ok: true, day, skipped: 'already', memories: rec.memories || [] };
+    if (!composeModel) return { ok: false, reason: 'model-missing', day };
+
+    const events = collectEvents(day);
+    const user = [
+      `这天是 ${dayLabel(day)}。`,
+      rec.note ? '我那天写过：\n' + rec.note : '',
+      '',
+      '那天做过的事：',
+      ...events.slice(0, MAX_EVENTS_IN_PROMPT).map(eventLine),
+    ].filter(Boolean).join('\n');
+
+    let r = null;
+    try {
+      r = await composeModel({ system: DISTILL_SYSTEM, user });
+    } catch (error) {
+      r = { ok: false, message: String(error && error.message) };
+    }
+    const lines = r && r.ok ? parseMemoryLines(r.text) : [];
+    if (!lines.length) {
+      logger?.warn?.('[dsh-cozy-room] daily distill failed: ' + String((r && (r.message || r.reason)) || 'empty'));
+      return { ok: false, reason: 'distill-failed', day, message: String((r && (r.message || r.reason)) || 'empty') };
+    }
+    const memories = lines.map((text, i) => ({
+      id: 'm_d_' + day + '_p' + (Number(rec.distillPasses || 0) + 1) + '_' + (i + 1),
+      text,
+    }));
+    const added = appendLogMemories(day, memories);
+    rec.memories = memories;
+    rec.distilledAt = Date.now();
+    rec.distillPasses = Number(rec.distillPasses || 0) + 1;
+    rec.memoriesAdded = added;
+    writeDay(day, rec);
+    return { ok: true, day, memories, added, distilledAt: rec.distilledAt };
+  }
+
+  /** 她睡前那一段算「今天」，凌晨/清早补的是「昨天」。 */
+  function nightTarget(now = new Date()) {
+    if (now.getHours() < 7) {
+      return dayKeyOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime());
+    }
+    return dayKeyOf(now.getTime());
+  }
+
+  /** 她睡着了：把这一天存进长期记忆。客户端在检测到入睡时调这个。 */
+  async function sleepPass(day, opts = {}) {
+    const target = /^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? day : nightTarget();
+    const rec = readDay(target);
+    if (!rec) {
+      if (!collectEvents(target).length) return { ok: false, reason: 'empty-day', day: target };
+      return compose(target, { sleep: true });
+    }
+    if (rec.distilledAt) return { ok: true, day: target, skipped: 'already', memories: rec.memories || [] };
+    return distillDay(target);
+  }
+
+  /** 回溯：按关键词把某几天的日志原文找回来（聊天里想起、手机里搜）。 */
+  function recall(query, opts = {}) {
+    const q = String(query || '').trim();
+    const terms = queryTerms(q);
+    if (!terms.length) return [];
+    const days = Math.max(1, Math.min(60, Number(opts.days) || 21));
+    const limit = Math.max(1, Math.min(5, Number(opts.limit) || 2));
+    const hits = [];
+    for (const row of listDays(Math.max(days, 1)).slice(0, days)) {
+      const rec = readDay(row.day);
+      if (!rec) continue;
+      const title = String(rec.title || '');
+      const note = String(rec.note || '');
+      const events = (rec.events || []).filter((e) => !e.muted);
+      const evTitle = events.map((e) => String(e.title || '')).join(' ');
+      const evDetail = events.map((e) => String(e.detail || '')).join(' ');
+      let score = 0;
+      for (const t of terms) {
+        if (title.indexOf(t) >= 0) score += 3;
+        if (note.indexOf(t) >= 0) score += 2;
+        if (evTitle.indexOf(t) >= 0) score += 2;
+        if (evDetail.indexOf(t) >= 0) score += 2;
+      }
+      if (score < 2) continue;
+      hits.push({
+        day: row.day,
+        label: dayLabel(row.day),
+        title,
+        note: clip(note, 200),
+        events: events.slice(0, 4).map((e) => ({ t: e.t, icon: e.icon || '', title: String(e.title || '') })),
+        score,
+      });
+    }
+    hits.sort((a, b) => (b.score - a.score) || (a.day < b.day ? 1 : -1));
+    return hits.slice(0, limit);
+  }
+
+  /** 中文按二元组切、英文按词；去掉几个到处都有的词，免得「今天」把十天全捞上来。 */
+  function queryTerms(q) {
+    const STOP = new Set(['今天', '昨天', '前天', '什么', '怎么', '我们', '你们', '他们', '那个', '这个',
+      '一下', '还是', '就是', '不是', '可以', '现在', '时候', '觉得', '知道', '然后', '因为', '所以',
+      'the', 'and', 'you', 'are', 'was', 'for', 'that', 'this', 'with']);
+    const out = new Set();
+    for (const w of (q.match(/[a-zA-Z0-9_]{2,}/g) || [])) out.add(w.toLowerCase());
+    const cjk = q.replace(/[^\u4e00-\u9fa5]+/g, ' ').split(/\s+/).filter((s) => s.length >= 1);
+    // 「花」这种一个字也让人搜得动：整个查询就一两个字时，单字也算关键词。
+    const allowSingle = cjk.join('').length <= 2;
+    for (const s of cjk) {
+      if (s.length === 1) { if (allowSingle) out.add(s); continue; }
+      if (s.length <= 3) out.add(s);
+      else for (let i = 0; i + 2 <= s.length; i += 1) out.add(s.slice(i, i + 2));
+    }
+    for (const s of STOP) out.delete(s);
+    return [...out].slice(0, 24);
+  }
+
+  /** 给聊天用的一段话：她想起前几天写过什么。 */
+  function recallForChat(query, opts = {}) {
+    const rows = recall(query, Object.assign({ days: 21, limit: 2 }, opts));
+    if (!rows.length) return '';
+    return rows.map((r) => {
+      const line = `- ${r.label}《${r.title}》：${clip(r.note, 130)}`;
+      const ev = r.events.length
+        ? `\n  那天：${r.events.map((e) => hhmm(e.t) + ' ' + clip(e.title, 18)).join('；')}`
+        : '';
+      return line + ev;
+    }).join('\n');
   }
 
   /** 同一天不要并发写两遍。 */
@@ -471,41 +651,51 @@ export function createDaily(deps) {
   }
 
   // ---------------------------------------------------------------- 定时
-  /** 23:40 之后自动给她写今天那篇；一分钟调一次。 */
+  /**
+   * 一分钟调一次。睡眠窗口（23:40–04:59）里做两件事：
+   *   - 该沉的那天还没沉 → 沉淀；
+   *   - 已经沉过、但之后又攒了 ≥3 件事（她睡醒又睡、半夜又刷了）→ 再炼一次（一天最多 2 次）。
+   * 白天什么都不做：白天是短期记忆，不该往长期记忆里塞。
+   */
   function autoTick(now = new Date()) {
-    const day = dayKeyOf(now.getTime());
     const minutes = now.getHours() * 60 + now.getMinutes();
-    if (minutes < 23 * 60 + 40) return null;
+    const inWindow = minutes >= 23 * 60 + 40 || minutes < 7 * 60;
+    if (!inWindow) return null;
+    const day = nightTarget(now);
     const rec = readDay(day);
-    if (rec) {
-      // 白天手动写过一篇草稿的话，晚上这一篇要盖掉它——不然今天的日记只到中午。
-      const earlyDraft = !!rec.manual && Number(rec.writtenAt || 0) < new Date(day + 'T20:00:00').getTime();
-      if (!earlyDraft) return null;
+    const events = collectEvents(day);
+    if (!events.length) return null;
+    if (rec && rec.distilledAt) {
+      const fresh = events.filter((e) => Number(e.t) > Number(rec.distilledAt || 0)).length;
+      if (fresh < REDISTILL_MIN_NEW) return null;
     }
-    if (!collectEvents(day).length) return null;
-    if ((autoTried[day] || 0) >= 2) return null;
+    if ((autoTried[day] || 0) >= 3) return null;
     autoTried[day] = (autoTried[day] || 0) + 1;
-    return compose(day, { auto: true }).catch((error) => {
+    return sleepPass(day).catch((error) => {
       logger?.warn?.('[dsh-cozy-room] daily autoTick: ' + String(error && error.message));
       return null;
     });
   }
 
   /**
-   * 电脑关着错过 23:40 的补写：打开手机时，若昨天/今天该有却还没有，后台补一篇。
-   * 一个进程一天只试一次。
+   * 电脑关着错过睡眠窗口的补写：打开手机时，把最近几天该沉没沉的补上。
+   * 一个进程每天只试一次。
    */
   function lazyFill(now = new Date()) {
-    const target = [];
-    const today = dayKeyOf(now.getTime());
-    if (!readDay(today) && collectEvents(today).length && now.getHours() >= 23) target.push(today);
-    const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-    const yesterday = dayKeyOf(y.getTime());
-    if (!readDay(yesterday) && collectEvents(yesterday).length) target.push(yesterday);
-    for (const day of target) {
+    const days = [];
+    for (let i = 0; i < 7; i += 1) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      days.push(dayKeyOf(d.getTime()));
+    }
+    for (const day of days) {
       if (lazyTried[day]) continue;
+      const rec = readDay(day);
+      if (rec && rec.distilledAt) continue;
+      if (!rec && !collectEvents(day).length) continue;
+      // 今天的时间还没过完，别在白天就把今天封进长期记忆
+      if (day === dayKeyOf(now.getTime()) && now.getHours() < 23) continue;
       lazyTried[day] = true;
-      compose(day, { auto: true }).catch(() => null);
+      sleepPass(day).catch(() => null);
       return day;
     }
     return null;
@@ -514,11 +704,15 @@ export function createDaily(deps) {
   // ---------------------------------------------------------------- 给人看的
   function who() {
     const identity = readJson(path.join(dataDir, 'identity.json'), null);
+    const memories = readText(path.join(dataDir, 'memory.jsonl')).split('\n').filter(Boolean);
     return {
       self: readText(path.join(dataDir, 'self.md')).trim(),
       user: readText(path.join(dataDir, 'user.md')).trim(),
       identity: identity || null,
-      memoryCount: readText(path.join(dataDir, 'memory.jsonl')).split('\n').filter(Boolean).length,
+      memoryCount: memories.length,
+      logCount: (() => {
+        try { return fs.readdirSync(noteDir).filter((f) => /^\d{4}-\d{2}-\d{2}\.json$/.test(f)).length; } catch { return 0; }
+      })(),
     };
   }
 
@@ -554,6 +748,10 @@ export function createDaily(deps) {
     compose,
     autoTick,
     lazyFill,
+    sleepPass,
+    distillDay,
+    recall,
+    recallForChat,
     who,
     takeShareHint,
     peekShare,

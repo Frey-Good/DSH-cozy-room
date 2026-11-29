@@ -507,6 +507,8 @@
             if (s && !roomSleeping) {
               wakeClicks = 0;
               wakeNeed = 3 + Math.floor(Math.random() * 3);
+              // 她睡着了：夜里这一觉要把今天的日志沉淀进长期记忆
+              notifyDailySleep();
             }
             roomSleeping = s;
             if (event.data.clip) roomClip = event.data.clip;
@@ -2321,6 +2323,9 @@
           '.dsh-diary-day span.sm{display:block;font-size:12px;color:#6b7280;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
           '.dsh-diary-chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}',
           '.dsh-diary-chip{font-size:10px;color:#57606a;background:#f2f4f7;border-radius:8px;padding:1px 6px}',
+          '.dsh-phone-search{padding:7px 12px 3px;background:#f7f7f7}',
+          '.dsh-phone-search input{width:100%;box-sizing:border-box;border:0;background:#fff;border-radius:9px;padding:7px 11px;font-size:12.5px;color:#333;box-shadow:0 1px 2px rgba(0,0,0,.05);outline:none}',
+          '.dsh-phone-search input::placeholder{color:#b3b3b3}',
           '.dsh-diary-paper{background:#fbf7ef;border-radius:10px;padding:14px 15px;margin:10px 0 12px;box-shadow:0 1px 3px rgba(0,0,0,.06);color:#3b342c}',
           '.dsh-diary-paper h4{margin:0 0 8px;font-size:15px;color:#2f2a23;font-weight:600;line-height:1.4}',
           '.dsh-diary-paper p{margin:0 0 10px;font-size:13px;line-height:1.75;white-space:pre-wrap}',
@@ -2634,7 +2639,8 @@
           notes.slice().reverse().forEach(function (n) {
             const div = document.createElement('div');
             div.className = 'dsh-phone-note';
-            div.innerHTML = '<p><span class="k">' + (n.chunk === -1 ? '整书总结' : '第 ' + (n.chunk + 1) + ' 块') + ' · ' + esc(n.model || '') + '</span></p>' +
+            div.innerHTML = '<p><span class="k">' + (n.chunk === -1 ? '整书总结' : '第 ' + (n.chunk + 1) + ' 块') + ' · ' + esc(n.model || '') +
+                (n.stance ? ' · ' + (n.stance === '喜欢' ? '👍 喜欢' : n.stance === '不喜欢' ? '👎 不喜欢' : '😐 一般') : '') + '</span></p>' +
               '<p><span class="k">讲了：</span>' + esc(n.summary) + '</p>' +
               '<p><span class="k">摘抄：</span>' + esc(n.quote) + '</p>' +
               '<p><span class="k">想法：</span>' + esc(n.thought) + '</p>';
@@ -3402,6 +3408,19 @@
           const wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
           return Number(m[2]) + '月' + Number(m[3]) + '日 ' + wk;
         }
+        let dailySleepNotified = '';
+        /** 她睡着 → 请宿主把这一天的日志沉淀进长期记忆（一天报一次）。 */
+        function notifyDailySleep() {
+          const now = new Date();
+          const h = now.getHours();
+          if (!(h >= 23 || h < 7)) return;   // 房间的「夜里」是 23:00–07:00，白天打盹不算沉淀
+          const day = h < 7
+            ? ymdOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+            : ymdOf(now);
+          if (dailySleepNotified === day) return;
+          dailySleepNotified = day;
+          studyPost('/daily/sleep', { day: day }).catch(function () {});
+        }
         function refreshDailyDot() {
           const dot = phoneEl && phoneEl.querySelector('[data-dot-daily]');
           if (!dot) return;
@@ -3459,6 +3478,10 @@
             body.appendChild(card);
           }
           const days = dailyUi.days || [];
+          const hint = document.createElement('div');
+          hint.className = 'dsh-diary-mem';
+          hint.textContent = '日志是她的短期记忆，原文一直留着；她睡着的时候，这一天才沉淀进长期记忆（大脑）。';
+          body.appendChild(hint);
           if (!days.length) {
             showTip(body, '她的本子还是空的。看过书、刷过视频，晚上就有东西写了。');
             return;
@@ -3471,12 +3494,52 @@
             const chips = dailyChips(d.counts, d.spend, d.earn).map(function (x) {
               return '<span class="dsh-diary-chip">' + esc(x) + '</span>';
             }).join('');
+            const memState = d.distilled
+              ? (d.memories ? '长期记忆 ' + d.memories + ' 条' : '已沉进长期记忆')
+              : '还在短期';
             row.innerHTML =
               '<span class="k"><span>' + esc(fmtDayLabel(d.day)) + '</span>' +
-              '<span>' + (d.memories ? '进记忆 ' + d.memories + ' 条' : '') + '</span></span>' +
+              '<span>' + esc(memState) + '</span></span>' +
               '<b>' + esc(d.title || '这一天') + '</b>' +
               '<span class="sm">' + esc(d.summary || '') + '</span>' +
               (chips ? '<span class="dsh-diary-chips">' + chips + '</span>' : '');
+            body.appendChild(row);
+          });
+        }
+        /** 回溯：按关键词翻本子（「电影」「改造」「花」这种词最好使）。 */
+        async function searchDaily(query) {
+          const body = dailyBody();
+          if (!body) return;
+          const q = String(query || '').trim();
+          if (!q) { renderDailyList(); return; }
+          dailyUi.day = '';
+          setDailyTitle('找那天');
+          clearBody(body); showTip(body, '翻本子…');
+          const r = await studyApi('/daily/recall?q=' + encodeURIComponent(q) + '&days=60');
+          clearBody(body);
+          const back = document.createElement('button');
+          back.className = 'dsh-phone-chip';
+          back.setAttribute('data-act', 'daily-back');
+          back.textContent = '‹ 日志';
+          body.appendChild(back);
+          const hits = (r.data && r.data.hits) || [];
+          if (!hits.length) {
+            showTip(body, '「' + q + '」没找到。换个词试试：书名、视频里的词、ta 说过的话。');
+            return;
+          }
+          const head = document.createElement('div');
+          head.className = 'dsh-phone-day';
+          head.textContent = '找到 ' + hits.length + ' 天 · 「' + q + '」';
+          body.appendChild(head);
+          hits.forEach(function (h) {
+            const row = document.createElement('button');
+            row.className = 'dsh-diary-day';
+            row.setAttribute('data-act', 'daily-open');
+            row.setAttribute('data-day', h.day);
+            row.innerHTML =
+              '<span class="k"><span>' + esc(h.label || fmtDayLabel(h.day)) + '</span><span>' + (h.events && h.events.length ? h.events.length + ' 件事' : '') + '</span></span>' +
+              '<b>' + esc(h.title || '这一天') + '</b>' +
+              '<span class="sm">' + esc(h.note || '') + '</span>';
             body.appendChild(row);
           });
         }
@@ -3562,13 +3625,38 @@
           if (d.memories && d.memories.length) {
             const m = document.createElement('div');
             m.className = 'dsh-diary-mem';
-            m.textContent = '这篇里有 ' + d.memories.length + ' 条已经进了她的记忆。';
+            m.textContent = d.distilledAt
+              ? '这一天已经沉进长期记忆（' + d.memories.length + ' 条）；日记原文一直留着，随时能翻回来。'
+              : '这篇里有 ' + d.memories.length + ' 条进了长期记忆。';
             body.appendChild(m);
-          } else if (d.note) {
-            const m = document.createElement('div');
-            m.className = 'dsh-diary-mem';
-            m.textContent = '这篇还没进记忆。';
-            body.appendChild(m);
+          }
+          if (d.note && !d.distilledAt) {
+            const card = document.createElement('div');
+            card.className = 'dsh-phone-card';
+            card.innerHTML = '<b>还在短期记忆里</b><small>她睡着的时候会自动把这一天沉淀进长期记忆（像人的睡眠那样）。也可以现在就炼。</small>';
+            const acts = document.createElement('div');
+            acts.className = 'dsh-phone-acts';
+            const b = document.createElement('button');
+            b.textContent = '现在就炼进长期记忆';
+            b.addEventListener('click', async function () {
+              b.disabled = true; b.textContent = '在炼…';
+              await studyPost('/daily/distill', { day: d.day });
+              openDaily(d.day);
+            });
+            acts.appendChild(b);
+            card.appendChild(acts);
+            body.appendChild(card);
+          }
+          if (d.note) {
+            const again = document.createElement('button');
+            again.className = 'dsh-phone-chip';
+            again.textContent = '↻ 再写一遍（换成现在这版）';
+            again.addEventListener('click', async function () {
+              again.disabled = true; again.textContent = '她在重写…';
+              await studyPost('/daily/compose', { day: d.day });
+              openDaily(d.day);
+            });
+            body.appendChild(again);
           }
 
           phoneData.dailySeen = d.day;
@@ -3714,6 +3802,7 @@
             '</div>' +
             '<div class="dsh-phone-page hidden" data-page="daily">' +
             '<div class="dsh-phone-pagebar"><button class="ghost" data-act="daily-write">让她写</button><span class="dsh-phone-grow" data-role="daily-title"><b>她的日志</b></span><button class="ghost" data-act="daily-who">我的人设</button></div>' +
+            '<div class="dsh-phone-search"><input type="search" placeholder="找那天：电影 / 改造 / 花" maxlength="30" data-role="daily-q"></div>' +
             '<div class="dsh-phone-scroll" data-role="daily-body"></div>' +
             '</div>' +
             '<div class="dsh-phone-chat hidden">' +
@@ -3753,6 +3842,17 @@
                 else if (act === 'daily-open') openDaily(e.target.closest('[data-day]').getAttribute('data-day'));
             });
           });
+          const dailyQ = phoneEl.querySelector('[data-role="daily-q"]');
+          if (dailyQ) {
+            dailyQ.addEventListener('keydown', function (e) {
+              if (e.key !== 'Enter') return;
+              e.preventDefault();
+              searchDaily(dailyQ.value);
+            });
+            dailyQ.addEventListener('search', function () {
+              if (!dailyQ.value) renderDailyList();
+            });
+          }
           // hidden file input for book upload (txt / md / epub)
           const fileInput = document.createElement('input');
           fileInput.type = 'file';
