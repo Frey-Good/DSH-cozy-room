@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { computeBirth, fallbackSeed, seedPrompt } from './identity.js';
 import { createWatch, MAX_PER_DAY as WATCH_MAX_PER_DAY } from './watch/index.js';
+import { createDaily } from './daily.js';
 
 export const name = 'dsh-cozy-room';
 export const inject = ['llm', 'agentDefaultModel'];
@@ -281,6 +282,7 @@ async function chatReply(ctx, body) {
     `现在：${timeLine()}${body.state ? '；' + body.state : ''}`,
     mem.length ? '我记得：\n- ' + mem.join('\n- ') : '',
     recent.length ? '最近聊过：\n' + recent.join('\n') : '',
+    body.dailyShare ? `你今晚在日记里写了想跟 ta 说的话：「${String(body.dailyShare).slice(0, 140)}」。这话现在说得出口就自然地说一句；不想说也可以不说，不要提「日记」这两个字。` : '',
     userText ? '你认识的 ta：\n' + userText.slice(0, 1200) : '',
   ].filter(Boolean).join('\n');
 
@@ -976,6 +978,22 @@ export function apply(ctx) {
       watchLive.since = busy ? Date.now() : 0;
     },
   });
+  // 她的日志：看书 / 看视频 / 零花钱 / 聊天 都是现成的数据，日志只负责
+  // 「从这些里取一天」+「晚上让她写一篇」+「提炼进记忆」。
+  // 模型走她自己的那套（quickModelText），一天一次调用。
+  const daily = createDaily({
+    dataDir: DATA_DIR,
+    logger: ctx.logger,
+    appendMemory: (entries) => appendMemories(entries),
+    compose: (payload) => quickModelText(ctx, {
+      system: payload.system,
+      user: payload.user,
+      sessionId: 'dsh-cozy-room:daily',
+      temperature: 0.9,
+      timeoutMs: 75000,
+    }),
+  });
+
   const preferredPort = Number(process.env.DSH_COZY_ROOM_PORT || DEFAULT_PORT);
 
   if (!root || !fs.existsSync(path.join(root, 'index.html'))) {
@@ -1026,6 +1044,17 @@ export function apply(ctx) {
     }
   }, 5000);
   guard.unref?.();
+
+  // 23:40 之后自动给她写今天那篇日志（一天最多两次尝试），一分钟看一次。
+  const dailyTick = setInterval(() => {
+    try {
+      const p = daily.autoTick();
+      if (p && typeof p.catch === 'function') p.catch((e) => ctx.logger?.warn?.('[dsh-cozy-room] daily tick: ' + String(e && e.message)));
+    } catch (error) {
+      ctx.logger?.warn?.('[dsh-cozy-room] daily tick: ' + String(error && error.message));
+    }
+  }, 60000);
+  dailyTick.unref?.();
 
   const server = http.createServer((req, res) => {
     try {
@@ -1730,6 +1759,73 @@ export function apply(ctx) {
         return;
       }
 
+      // ── 她的日志 ───────────────────────────────────────────────────
+      // 手机里的「日志」app 读这几个口。事件是现算的（books/watch/purse/chat.log），
+      // 只有她写的那篇日记和她想跟 ta 说的话落盘。
+      if (file === '/daily' && req.method === 'GET') {
+        try { daily.lazyFill(); } catch { /* 补写失败不影响列表 */ }
+        const today = daily.today();
+        const todayEvents = daily.collectEvents(today);
+        const sum = daily.summarize(todayEvents);
+        sendJson(res, cors, 200, {
+          ok: true,
+          today: {
+            day: today,
+            events: todayEvents.length,
+            written: !!daily.readDay(today),
+            counts: sum.counts,
+            spend: sum.spend,
+            earn: sum.earn,
+          },
+          days: daily.listDays(Number(url.searchParams.get('limit')) || 30),
+        });
+        return;
+      }
+      if (file === '/daily/day' && req.method === 'GET') {
+        const day = String(url.searchParams.get('day') || daily.today());
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+          sendJson(res, cors, 400, { ok: false, reason: 'bad-day', message: 'day 要写成 2026-11-29' });
+          return;
+        }
+        const rec = daily.readDay(day);
+        const events = daily.collectEvents(day);
+        const sum = daily.summarize(events);
+        sendJson(res, cors, 200, {
+          ok: true,
+          day,
+          events,
+          counts: sum.counts,
+          spend: sum.spend,
+          earn: sum.earn,
+          title: rec ? rec.title : '',
+          note: rec ? rec.note : '',
+          share: rec ? rec.share : '',
+          memories: rec && Array.isArray(rec.memories) ? rec.memories : [],
+          writtenAt: rec ? rec.writtenAt : 0,
+          distilledAt: rec ? rec.distilledAt || 0 : 0,
+          model: rec ? rec.model : '',
+        });
+        return;
+      }
+      if (file === '/daily/who' && req.method === 'GET') {
+        sendJson(res, cors, 200, Object.assign({ ok: true }, daily.who()));
+        return;
+      }
+      if (file === '/daily/compose' && req.method === 'POST') {
+        readBody(req, 2000).then(async (raw) => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch {}
+          const day = /^\d{4}-\d{2}-\d{2}$/.test(String(body.day || '')) ? String(body.day) : daily.today();
+          const r = await daily.compose(day, { manual: true });
+          if (!r.ok) {
+            sendJson(res, cors, 200, Object.assign({ ok: false, day }, r));
+            return;
+          }
+          sendJson(res, cors, 200, r);
+        }).catch((error) => sendJson(res, cors, 500, { ok: false, reason: 'compose-error', message: String(error && error.message) }));
+        return;
+      }
+
       if (file === '/chat' && req.method === 'POST') {
         let raw = '';
         req.on('data', (c) => { raw += c; if (raw.length > 20000) req.destroy(); });
@@ -1747,9 +1843,13 @@ export function apply(ctx) {
           } catch (error) {
             ctx.logger?.warn?.('[dsh-cozy-room] watch chatHook: ' + String(error && error.message));
           }
-          chatReply(ctx, body)
+          const shareHint = (() => { try { return daily.peekShare(); } catch { return ''; } })();
+          chatReply(ctx, shareHint ? Object.assign({}, body, { dailyShare: shareHint }) : body)
             .then((result) => {
               chatDiag(body, result);
+              if (result && result.ok && shareHint) {
+                try { daily.markShareUsed(); } catch { /* ignore */ }
+              }
               if (res.writableEnded || res.headersSent) return;
               res.writeHead(result.ok ? 200 : 502, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
               res.end(JSON.stringify(result));
@@ -1852,6 +1952,7 @@ export function apply(ctx) {
   ctx.on('dispose', () => {
     try { if (typeof off === 'function') off(); } catch {}
     try { clearInterval(guard); } catch {}
+    try { clearInterval(dailyTick); } catch {}
     try { server.close(); } catch {}
   });
 }

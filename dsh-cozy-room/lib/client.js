@@ -2313,6 +2313,28 @@
           '.dsh-feed-tag{font-size:10px;color:#2b7a4b;background:#f0f9f4;border:1px solid #dbeade;border-radius:4px;padding:0 5px}',
           '.dsh-feed-empty{color:#9a9a9a;font-size:12px;text-align:center;padding:26px 0;line-height:1.6}',
           '.dsh-phone-open{margin-top:7px;border:0;background:none;color:#2b7a4b;font:12px inherit;padding:0;cursor:pointer}',
+          // 日志页：她自己写的那一篇 + 当天的流水
+          '.dsh-diary-day{cursor:pointer;display:block;width:100%;text-align:left;border:0;font:inherit;background:#fff;border-radius:10px;padding:11px 12px;margin-bottom:9px;box-shadow:0 1px 3px rgba(0,0,0,.05)}',
+          '.dsh-diary-day.on{outline:1px solid #cfe0d5}',
+          '.dsh-diary-day .k{font-size:11px;color:#9a9a9a;display:flex;justify-content:space-between;gap:8px}',
+          '.dsh-diary-day b{display:block;font-size:14px;color:#1f2937;margin:4px 0 3px;line-height:1.35}',
+          '.dsh-diary-day span.sm{display:block;font-size:12px;color:#6b7280;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
+          '.dsh-diary-chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:7px}',
+          '.dsh-diary-chip{font-size:10px;color:#57606a;background:#f2f4f7;border-radius:8px;padding:1px 6px}',
+          '.dsh-diary-paper{background:#fbf7ef;border-radius:10px;padding:14px 15px;margin:10px 0 12px;box-shadow:0 1px 3px rgba(0,0,0,.06);color:#3b342c}',
+          '.dsh-diary-paper h4{margin:0 0 8px;font-size:15px;color:#2f2a23;font-weight:600;line-height:1.4}',
+          '.dsh-diary-paper p{margin:0 0 10px;font-size:13px;line-height:1.75;white-space:pre-wrap}',
+          '.dsh-diary-paper p:last-child{margin-bottom:0}',
+          '.dsh-diary-share{background:#eef6f0;border-left:3px solid #7a9e7e;border-radius:6px;padding:9px 11px;margin:0 0 12px;font-size:12.5px;color:#3d5442;line-height:1.6}',
+          '.dsh-diary-share i{display:block;font-style:normal;font-size:10.5px;color:#7a9e7e;margin-bottom:3px}',
+          '.dsh-diary-ev{display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px dashed #eee;font-size:12px;color:#3a4149}',
+          '.dsh-diary-ev:last-child{border-bottom:0}',
+          '.dsh-diary-ev .t{flex:none;width:38px;color:#9a9a9a;font-size:11px;line-height:1.6}',
+          '.dsh-diary-ev .i{flex:none;font-size:13px;line-height:1.5}',
+          '.dsh-diary-ev .b{flex:1;min-width:0;line-height:1.55}',
+          '.dsh-diary-ev .b b{display:block;font-weight:600;color:#1f2937;font-size:12px}',
+          '.dsh-diary-ev .b small{display:block;color:#8a93a3;font-size:11px;margin-top:2px;line-height:1.5}',
+          '.dsh-diary-mem{font-size:11px;color:#7a9e7e;margin:10px 2px 0}',
         ].join('');
         document.head.appendChild(phoneStyle);
 
@@ -2684,13 +2706,7 @@
           readSessionTimer = setTimeout(function () {
             readSessionTimer = 0;
             postRoomRead(false);
-            // Let the user know she finished this reading session.
-            const lines = [
-              '这一章我看完了，笔记放在书里了。',
-              '看完了，有点想跟你说说。',
-              '合上书了。这段我记下来了。',
-            ];
-            addPhoneMessage(lines[Math.floor(Math.random() * lines.length)], 'her', bookTag(studyState.book), String((studyState.book && studyState.book.title) || ''));
+            // 读完这一章不再往聊天里插一句：做过的事只进她的日志，除非她自己想开口。
           }, ms);
         }
         function stopReadSession() {
@@ -2717,8 +2733,7 @@
           book.notes = book.notes || [];
           book.notes.push(r.data.note);
           renderBook();
-          // 她读完这段的想法也进聊天，带「看书」标签
-          addPhoneMessage(bookLine(r.data.note), 'her', bookTag(book), String(book.title || ''));
+          // 笔记存在书里、也会进当晚的日志；聊天里不再自动播一句。
           setTimeout(function () { setStudyTitle('看书'); }, 1500);
         }
         async function deleteBook() {
@@ -2784,13 +2799,8 @@
             if (d.ok && d.video) {
               if (manual) {
                 watchUi.msg = '刷到了：《' + String(d.video.title || '').slice(0, 22) + '》';
-              } else {
-                const title = String(d.video.title || '').slice(0, 26);
-                const fullTitle = String(d.video.title || '');
-                const topic = (d.digest && d.digest.topic) || '';
-                const tag = '看视频' + (fullTitle ? ' · 《' + fullTitle.slice(0, 12) + (fullTitle.length > 12 ? '…' : '') + '》' : '');
-                addPhoneMessage(d.herLine || ('刚刷到《' + title + '》' + (topic ? '，' + topic + '的' : '') + '，还挺有意思。'), 'her', tag, fullTitle);
               }
+              // 自动刷到的视频不再进聊天：视频页会多一条，晚上进她的日志。
               if (phoneView === 'videos') { await loadWatch(); return d; }
               return d;
             }
@@ -2843,7 +2853,7 @@
             const r = await studyPost('/books/auto-read', {});
             const d = r.data || {};
             if (d.ok && d.note) {
-              addPhoneMessage(bookLine(d.note), 'her', bookTag(d.book), String((d.book && d.book.title) || ''));
+              // 自动读的那一段也只进书里和日志里，不进聊天。
               if (phoneView === 'books' && studyState.book) await openBook(studyState.book.id);
               return d;
             }
@@ -3367,6 +3377,276 @@
         }
         function showPurse() { loadPurse(); }
 
+        // -------------------------------------------------- 她的日志
+        // 她做过的事不再往聊天里插一条：看书、刷视频、零花钱都归到这里。
+        // 白天记流水，晚上她自己写一篇，写完顺手提炼几条进记忆（大脑）。
+        const dailyUi = { days: [], today: null, day: '', busy: false, lastError: '' };
+
+        function dailyBody() { return phoneEl && phoneEl.querySelector('[data-role="daily-body"]'); }
+        function setDailyTitle(t) {
+          const el = phoneEl && phoneEl.querySelector('[data-role="daily-title"] b');
+          if (el) el.textContent = t;
+        }
+        function ymdOf(d) {
+          const x = d || new Date();
+          return x.getFullYear() + '-' + ('0' + (x.getMonth() + 1)).slice(-2) + '-' + ('0' + x.getDate()).slice(-2);
+        }
+        function fmtDayLabel(day) {
+          const today = ymdOf(new Date());
+          const y = new Date(); y.setDate(y.getDate() - 1);
+          if (day === today) return '今天';
+          if (day === ymdOf(y)) return '昨天';
+          const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || ''));
+          if (!m) return String(day || '');
+          const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+          const wk = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+          return Number(m[2]) + '月' + Number(m[3]) + '日 ' + wk;
+        }
+        function refreshDailyDot() {
+          const dot = phoneEl && phoneEl.querySelector('[data-dot-daily]');
+          if (!dot) return;
+          const t = dailyUi.today;
+          const un = !!(t && t.written && phoneData.dailySeen !== t.day);
+          dot.classList.toggle('on', un);
+        }
+        function dailyChips(counts, spend, earn) {
+          const out = [];
+          const c = counts || {};
+          if (c.read) out.push('📖 ' + c.read);
+          if (c.watch) out.push('🎬 ' + c.watch);
+          if (earn) out.push('+' + earn);
+          if (spend) out.push('-' + spend);
+          if (c.chat) out.push('💬 ' + c.chat);
+          return out;
+        }
+        function showDaily() {
+          phoneView = 'daily';
+          showStudyPage('daily');
+          setPhoneTitle('日志');
+          renderDailyList();
+        }
+        async function loadDaily() {
+          const r = await studyApi('/daily?limit=60');
+          if (!r.data || !r.data.ok) { dailyUi.lastError = '连不上日志：' + r.status; return null; }
+          dailyUi.days = r.data.days || [];
+          dailyUi.today = r.data.today || null;
+          refreshDailyDot();
+          return r.data;
+        }
+        async function renderDailyList() {
+          const body = dailyBody();
+          if (!body) return;
+          dailyUi.day = '';
+          setDailyTitle('她的日志');
+          clearBody(body); showTip(body, '翻开本子…');
+          await loadDaily();
+          clearBody(body);
+          if (dailyUi.lastError) { showTip(body, dailyUi.lastError); return; }
+          const t = dailyUi.today || {};
+          if (!t.written) {
+            const card = document.createElement('div');
+            card.className = 'dsh-phone-card';
+            card.innerHTML = '<b>今天还没写</b><small>' +
+              (t.events ? '今天记下了 ' + t.events + ' 件事，等晚上她会写一篇。' : '今天还没有什么可记的。') +
+              '</small>';
+            const acts = document.createElement('div');
+            acts.className = 'dsh-phone-acts';
+            const b = document.createElement('button');
+            b.textContent = '让她现在就写';
+            b.addEventListener('click', function () { writeToday(); });
+            acts.appendChild(b);
+            card.appendChild(acts);
+            body.appendChild(card);
+          }
+          const days = dailyUi.days || [];
+          if (!days.length) {
+            showTip(body, '她的本子还是空的。看过书、刷过视频，晚上就有东西写了。');
+            return;
+          }
+          days.forEach(function (d) {
+            const row = document.createElement('button');
+            row.className = 'dsh-diary-day';
+            row.setAttribute('data-act', 'daily-open');
+            row.setAttribute('data-day', d.day);
+            const chips = dailyChips(d.counts, d.spend, d.earn).map(function (x) {
+              return '<span class="dsh-diary-chip">' + esc(x) + '</span>';
+            }).join('');
+            row.innerHTML =
+              '<span class="k"><span>' + esc(fmtDayLabel(d.day)) + '</span>' +
+              '<span>' + (d.memories ? '进记忆 ' + d.memories + ' 条' : '') + '</span></span>' +
+              '<b>' + esc(d.title || '这一天') + '</b>' +
+              '<span class="sm">' + esc(d.summary || '') + '</span>' +
+              (chips ? '<span class="dsh-diary-chips">' + chips + '</span>' : '');
+            body.appendChild(row);
+          });
+        }
+        async function openDaily(day) {
+          const body = dailyBody();
+          if (!body || !day) return;
+          dailyUi.day = day;
+          setDailyTitle('日志');
+          clearBody(body); showTip(body, '翻开中…');
+          const r = await studyApi('/daily/day?day=' + encodeURIComponent(day));
+          const d = r.data || {};
+          if (!d.ok) { clearBody(body); showTip(body, '打不开：' + (d.message || d.reason || r.status)); return; }
+          clearBody(body);
+          const back = document.createElement('button');
+          back.className = 'dsh-phone-chip';
+          back.setAttribute('data-act', 'daily-back');
+          back.textContent = '‹ 日志';
+          body.appendChild(back);
+
+          const head = document.createElement('div');
+          head.className = 'dsh-phone-day';
+          head.textContent = fmtDayLabel(d.day) + (d.writtenAt ? ' · ' + new Date(d.writtenAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) + ' 写的' : '');
+          body.appendChild(head);
+
+          if (d.note) {
+            const paper = document.createElement('div');
+            paper.className = 'dsh-diary-paper';
+            const h = document.createElement('h4');
+            h.textContent = d.title || '这一天';
+            paper.appendChild(h);
+            String(d.note).split(/\n{2,}/).forEach(function (para) {
+              const p = document.createElement('p');
+              p.textContent = para.trim();
+              paper.appendChild(p);
+            });
+            body.appendChild(paper);
+          } else {
+            const card = document.createElement('div');
+            card.className = 'dsh-phone-card';
+            card.innerHTML = '<b>这天她没写</b><small>' +
+              (d.events && d.events.length ? '下面有 ' + d.events.length + ' 条记录，可以让它补写一篇。' : '这天什么都没有记。') +
+              '</small>';
+            const acts = document.createElement('div');
+            acts.className = 'dsh-phone-acts';
+            const b = document.createElement('button');
+            b.textContent = '让她补写这天';
+            b.addEventListener('click', async function () {
+              b.disabled = true; b.textContent = '她在想…';
+              await studyPost('/daily/compose', { day: d.day });
+              openDaily(d.day);
+            });
+            acts.appendChild(b);
+            card.appendChild(acts);
+            body.appendChild(card);
+          }
+
+          if (d.share) {
+            const sh = document.createElement('div');
+            sh.className = 'dsh-diary-share';
+            sh.innerHTML = '<i>日记里想跟他说的话</i>' + esc(d.share);
+            body.appendChild(sh);
+          }
+
+          const events = (d.events || []).filter(function (e) { return !e.muted; });
+          if (events.length) {
+            const h2 = document.createElement('div');
+            h2.className = 'dsh-phone-day';
+            h2.textContent = '这一天 · ' + events.length + ' 件事';
+            body.appendChild(h2);
+            events.forEach(function (e) {
+              const row = document.createElement('div');
+              row.className = 'dsh-diary-ev';
+              const t = new Date(e.t);
+              row.innerHTML =
+                '<span class="t">' + ('0' + t.getHours()).slice(-2) + ':' + ('0' + t.getMinutes()).slice(-2) + '</span>' +
+                '<span class="i">' + esc(e.icon || '·') + '</span>' +
+                '<span class="b"><b>' + esc(e.title || '') + '</b>' +
+                (e.detail ? '<small>' + esc(e.detail) + '</small>' : '') + '</span>';
+              body.appendChild(row);
+            });
+          }
+
+          if (d.memories && d.memories.length) {
+            const m = document.createElement('div');
+            m.className = 'dsh-diary-mem';
+            m.textContent = '这篇里有 ' + d.memories.length + ' 条已经进了她的记忆。';
+            body.appendChild(m);
+          } else if (d.note) {
+            const m = document.createElement('div');
+            m.className = 'dsh-diary-mem';
+            m.textContent = '这篇还没进记忆。';
+            body.appendChild(m);
+          }
+
+          phoneData.dailySeen = d.day;
+          savePhoneData();
+          refreshDailyDot();
+        }
+        async function writeToday() {
+          if (dailyUi.busy) return;
+          dailyUi.busy = true;
+          const day = (dailyUi.today && dailyUi.today.day) || ymdOf(new Date());
+          setDailyTitle('她在写…');
+          let r = null;
+          try { r = await studyPost('/daily/compose', { day: day }); } catch (error) { r = null; }
+          dailyUi.busy = false;
+          setDailyTitle('她的日志');
+          if (r && r.data && r.data.ok) {
+            await loadDaily();
+            await openDaily(day);
+            return;
+          }
+          const body = dailyBody();
+          const why = (r && r.data && (r.data.message || r.data.reason)) || '没写成';
+          clearBody(body);
+          showTip(body, day === ymdOf(new Date()) ? '今天就先不写了：' + (r && r.data && r.data.reason === 'empty-day' ? '今天还没有记下什么事。' : why) : why);
+          setTimeout(function () { renderDailyList(); }, 1800);
+        }
+        async function showWho() {
+          const body = dailyBody();
+          if (!body) return;
+          setDailyTitle('我的人设');
+          clearBody(body); showTip(body, '翻档案…');
+          const r = await studyApi('/daily/who');
+          const d = r.data || {};
+          clearBody(body);
+          const back = document.createElement('button');
+          back.className = 'dsh-phone-chip';
+          back.setAttribute('data-act', 'daily-back');
+          back.textContent = '‹ 日志';
+          body.appendChild(back);
+          if (!d.ok) { showTip(body, '读不到人设文件'); return; }
+          const id = d.identity || {};
+          const card = document.createElement('div');
+          card.className = 'dsh-phone-card';
+          card.innerHTML =
+            '<b>' + esc(id.name || '大肥鱼') + '</b>' +
+            (id.birthday ? '<small>出生：' + esc(id.birthday) + (id.sign ? ' · ' + esc(id.sign) : '') + (id.animal ? ' · ' + esc(id.animal) + '年' : '') + '</small>' : '') +
+            (id.bazi && id.bazi.text ? '<small>八字：' + esc(id.bazi.text) + '</small>' : '') +
+            '<small>记忆：' + esc(d.memoryCount || 0) + ' 条</small>';
+          body.appendChild(card);
+          if (Array.isArray(id.traits) && id.traits.length) {
+            const t = document.createElement('div');
+            t.className = 'dsh-phone-card';
+            t.innerHTML = '<b>最初的样子</b>' + id.traits.map(function (x) { return '<small>' + esc(x) + '</small>'; }).join('') +
+              (id.line ? '<small style="margin-top:6px;color:#7a9e7e">' + esc(id.line) + '</small>' : '');
+            body.appendChild(t);
+          }
+          function fileBlock(title, text) {
+            if (!text) return;
+            const wrap = document.createElement('div');
+            wrap.className = 'dsh-diary-paper';
+            const h = document.createElement('h4');
+            h.textContent = title;
+            wrap.appendChild(h);
+            String(text).split(/\n{2,}|\n(?=【)/).forEach(function (para) {
+              const p = document.createElement('p');
+              p.textContent = para.trim();
+              if (p.textContent) wrap.appendChild(p);
+            });
+            body.appendChild(wrap);
+          }
+          fileBlock('我是谁（self.md）', d.self);
+          fileBlock('我认识的 ta（user.md）', d.user);
+          const tip = document.createElement('div');
+          tip.className = 'dsh-diary-mem';
+          tip.textContent = '这两个文件就是她的性格；日志里提炼出来的记忆会慢慢改写它们。';
+          body.appendChild(tip);
+        }
+
         function phoneHome() {
           phoneView = 'home';
           if (!phoneEl) return;
@@ -3408,6 +3688,7 @@
             '<div class="dsh-phone-clock">--:--</div>' +
             '<div class="dsh-phone-apps">' +
             '<button class="dsh-phone-app" data-app="chat"><span class="ic">💬</span><span class="nm">聊天</span><b class="dsh-phone-dot" data-dot></b></button>' +
+            '<button class="dsh-phone-app" data-app="daily"><span class="ic">📔</span><span class="nm">日志</span><b class="dsh-phone-dot" data-dot-daily></b></button>' +
             '<button class="dsh-phone-app" data-app="ach"><span class="ic">🏆</span><span class="nm">成就</span></button>' +
             '<button class="dsh-phone-app off"><span class="ic">🖼</span><span class="nm">相册</span></button>' +
             '<button class="dsh-phone-app" data-app="books"><span class="ic">📖</span><span class="nm">看书</span></button>' +
@@ -3430,6 +3711,10 @@
             '<div class="dsh-phone-pagebar"><span class="dsh-phone-grow" data-role="purse-title"><b>零花钱</b></span><button class="ghost" data-act="purse-refresh">↻</button></div>' +
             '<div class="dsh-phone-scroll" data-role="purse-body"></div>' +
             '</div>' +
+            '<div class="dsh-phone-page hidden" data-page="daily">' +
+            '<div class="dsh-phone-pagebar"><button class="ghost" data-act="daily-write">让她写</button><span class="dsh-phone-grow" data-role="daily-title"><b>她的日志</b></span><button class="ghost" data-act="daily-who">我的人设</button></div>' +
+            '<div class="dsh-phone-scroll" data-role="daily-body"></div>' +
+            '</div>' +
             '<div class="dsh-phone-chat hidden">' +
             '<div class="dsh-phone-list"></div>' +
             '<div class="dsh-phone-foot">' +
@@ -3445,6 +3730,7 @@
           phoneEl.querySelector('[data-app="books"]').addEventListener('click', showBooks);
           phoneEl.querySelector('[data-app="videos"]').addEventListener('click', showVideos);
           phoneEl.querySelector('[data-app="purse"]').addEventListener('click', showPurse);
+          phoneEl.querySelector('[data-app="daily"]').addEventListener('click', showDaily);
           phoneEl.querySelector('.dsh-phone-send').addEventListener('click', sendPhone);
           phoneEl.querySelector('.dsh-phone-foot input').addEventListener('keydown', function (e) {
             if (e.key === 'Enter') { e.preventDefault(); sendPhone(); }
@@ -3460,6 +3746,10 @@
               else if (act === 'videos-refresh') loadWatch();
               else if (act === 'videos-add') manualVideo();
               else if (act === 'purse-refresh') loadPurse();
+                else if (act === 'daily-write') writeToday();
+                else if (act === 'daily-who') showWho();
+                else if (act === 'daily-back') renderDailyList();
+                else if (act === 'daily-open') openDaily(e.target.closest('[data-day]').getAttribute('data-day'));
             });
           });
           // hidden file input for book upload (txt / md / epub)
@@ -3566,6 +3856,8 @@
           phoneHome();
           renderPhone();
           postPhoneState();
+          // 日志小红点：打开手机时顺便问一下今天写过没有
+          loadDaily().catch(function () {});
         }
 
         function closePhone() {
