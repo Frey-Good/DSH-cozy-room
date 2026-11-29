@@ -2348,7 +2348,7 @@
         let phoneBadge = null;
         // TASKS/010 state
         let phoneBookFileInput = null;
-        const studyState = { books: [], book: null, video: null, videos: [], purse: { balance: 0, entries: [] }, studyModel: 'zhipu-flash' };
+        const studyState = { books: [], book: null, video: null, videos: [], purse: { balance: 0, entries: [] }, studyModel: 'zhipu-flash', nextPick: null, readMsg: '' };
 
         let typingTimer = 0;
 
@@ -2576,6 +2576,11 @@
           const r = await studyApi('/books');
           if (!r.data.ok) { showTip(body, '书架加载失败：' + (r.data.message || r.status)); return; }
           studyState.books = r.data.books || [];
+          // 她现在想读哪一本（宿主本地算的，不花模型）——书架顶上那一句
+          try {
+            const n = await studyApi('/books/next');
+            studyState.nextPick = (n.data && n.data.ok && n.data.pick) || null;
+          } catch (error) { studyState.nextPick = null; }
           renderShelf();
         }
         function renderShelf() {
@@ -2586,6 +2591,26 @@
           if (!studyState.books.length) {
             showTip(body, '书架还是空的。点右上「＋上传」放一本 txt / md / epub 进来。');
             return;
+          }
+          // 她自己挑的书：哪本、为什么、读了多少
+          const pick = studyState.nextPick;
+          if (pick) {
+            const head = document.createElement('div');
+            head.className = 'dsh-phone-card';
+            head.innerHTML = '<small style="color:#8a93a3">她现在想读</small>' +
+              '<div class="dsh-phone-rowline" style="margin-top:6px">' +
+              '<div class="dsh-phone-cover" style="background:' + coverColor(pick.id) + '">' + esc(String(pick.title).slice(0, 8)) + '</div>' +
+              '<div class="dsh-phone-grow"><b>' + esc(pick.title) + '</b>' +
+              '<small>“' + esc(pick.why || '') + '” · 接着读到 ' + pick.cursor + '/' + pick.chunks + '</small></div></div>' +
+              '<div class="dsh-phone-acts"><button data-pk="read">让她读这段</button><button data-pk="open">看看这本</button></div>';
+            head.addEventListener('click', function (e) {
+              const b = e.target.closest('[data-pk]');
+              if (!b) return;
+              if (b.getAttribute('data-pk') === 'open') { openBook(pick.id); return; }
+              b.disabled = true; b.textContent = '她在读…';
+              triggerSelfRead(true).then(function () { renderShelf(); });
+            });
+            body.appendChild(head);
           }
           studyState.books.forEach(function (b) {
             const pct = b.chunks ? Math.round((b.cursor / b.chunks) * 100) : 0;
@@ -2598,6 +2623,12 @@
             card.addEventListener('click', function () { openBook(b.id); });
             body.appendChild(card);
           });
+          if (studyState.readMsg) {
+            const m = document.createElement('div');
+            m.className = 'dsh-phone-note';
+            m.textContent = studyState.readMsg;
+            body.appendChild(m);
+          }
         }
         async function openBook(id) {
           const r = await studyApi('/books/' + encodeURIComponent(id) + '/notes');
@@ -2641,9 +2672,10 @@
             div.className = 'dsh-phone-note';
             div.innerHTML = '<p><span class="k">' + (n.chunk === -1 ? '整书总结' : '第 ' + (n.chunk + 1) + ' 块') + ' · ' + esc(n.model || '') +
                 (n.stance ? ' · ' + (n.stance === '喜欢' ? '👍 喜欢' : n.stance === '不喜欢' ? '👎 不喜欢' : '😐 一般') : '') + '</span></p>' +
-              '<p><span class="k">讲了：</span>' + esc(n.summary) + '</p>' +
-              '<p><span class="k">摘抄：</span>' + esc(n.quote) + '</p>' +
-              '<p><span class="k">想法：</span>' + esc(n.thought) + '</p>';
+              '<p><span class="k">讲了：</span>' + esc(n.what || n.summary) + '</p>' +
+              (n.quote ? '<p><span class="k">摘抄：</span>' + esc(n.quote) + '</p>' : '') +
+              '<p><span class="k">想法：</span>' + esc(n.feel || n.thought) + '</p>' +
+              (n.self ? '<p><span class="k">落回我自己：</span>' + esc(n.self) + '</p>' : '');
             giveMoneyUI(div, 'book', book.id, book.title);
             body.appendChild(div);
           });
@@ -2848,26 +2880,43 @@
 
         function bookLine(note) {
           const n = note || {};
-          const s = String(n.thought || n.summary || n.quote || '').trim();
+          // 优先用她的感想（三段式里的中间那段），没有才退回内容/摘抄
+          const s = String(n.feel || n.thought || n.what || n.summary || n.quote || '').trim();
+          const self = String(n.self || '').trim();
+          if (s && self) return s + ' ' + self.slice(0, 40);
           return s || '读了一段，记在书里了。';
         }
 
-        async function triggerSelfRead() {
+        async function triggerSelfRead(manual) {
           if (selfReadBusy) return { ok: false, reason: 'busy' };
           selfReadBusy = true;
+          if (manual) { studyState.readMsg = ''; setStudyTitle('她自己在挑书…'); }
           try {
-            const r = await studyPost('/books/auto-read', {});
+            const r = await studyPost('/books/auto-read', { studyModel: studyState.studyModel });
             const d = r.data || {};
             if (d.ok && d.note) {
               // 自动读的那一段也只进书里和日志里，不进聊天。
-              if (phoneView === 'books' && studyState.book) await openBook(studyState.book.id);
+              const title = String((d.book && d.book.title) || '');
+              const why = String((d.pick && d.pick.why) || '');
+              if (manual || phoneView === 'books') {
+                studyState.readMsg = title
+                  ? ('读完了《' + title + '》第 ' + (Number(d.note.chunk) + 1) + ' 段' + (why ? '（“' + why + '”）' : '') + '。')
+                  : '读完了。';
+              }
+              if (phoneView === 'books') { if (studyState.book) await openBook(studyState.book.id); else await loadBooks(); }
               return d;
+            }
+            if (manual) {
+              studyState.readMsg = d.message || d.reason || '没读成';
+              setStudyTitle('没读成');
+              setTimeout(function () { setStudyTitle('看书'); }, 1800);
             }
             return d;
           } catch (error) {
             return { ok: false, reason: 'net' };
           } finally {
             selfReadBusy = false;
+            if (manual && phoneView === 'books') renderShelf();
           }
         }
 
@@ -2876,7 +2925,7 @@
           if (selfReadBusy) return;
           if (Date.now() - selfReadTryAt < 60000) return;
           selfReadTryAt = Date.now();
-          triggerSelfRead();
+          triggerSelfRead(false);
         }
 
         function renderSelfTab(host) {
@@ -3256,6 +3305,11 @@
         }
         if (v.herLine) html += '<p style="font-size:12px;color:#2b7a4b;margin-top:8px">她说：' + esc(v.herLine) +
           (v.herStance && v.herStance !== '一般' ? ' <span class="dsh-diary-chip">' + (v.herStance === '喜欢' ? '👍 喜欢' : '👎 不喜欢') + '</span>' : '') + '</p>';
+        // 她写好的心得：想法 + 落回自己（内容已经在上面 digest 里了，不重复）
+        if (v.notes && (v.notes.feel || v.notes.self)) {
+          if (v.notes.feel) html += '<p style="font-size:12px;color:#444;margin:6px 0 0"><b>我的想法</b> ' + esc(v.notes.feel) + '</p>';
+          if (v.notes.self) html += '<p style="font-size:12px;color:#6b4a86;margin:4px 0 0"><b>落回我自己</b> ' + esc(v.notes.self) + '</p>';
+        }
         card.innerHTML = html;
         host.appendChild(card);
         // 打开源视频：宿主用系统浏览器打开；退路是复制链接
@@ -3614,11 +3668,16 @@
               const row = document.createElement('div');
               row.className = 'dsh-diary-ev';
               const t = new Date(e.t);
+              // 看书 / 看视频按三段显示：内容 → 我的感想 → 落回我自己（老记录没有后两段就照旧显示一句）
+              let extra = '';
+              if (e.what) extra += '<small><b>内容</b> ' + esc(e.what) + '</small>';
+              if (e.feel) extra += '<small><b>我的感想</b> ' + esc(e.feel) + '</small>';
+              if (e.self) extra += '<small><b>落回我自己</b> ' + esc(e.self) + '</small>';
+              if (!extra && e.detail) extra = '<small>' + esc(e.detail + (e.times > 1 ? ' ×' + e.times : '')) + '</small>';
               row.innerHTML =
                 '<span class="t">' + ('0' + t.getHours()).slice(-2) + ':' + ('0' + t.getMinutes()).slice(-2) + '</span>' +
                 '<span class="i">' + esc(e.icon || '·') + '</span>' +
-                '<span class="b"><b>' + esc(e.title || '') + '</b>' +
-                (e.detail ? '<small>' + esc(e.detail + (e.times > 1 ? ' ×' + e.times : '')) + '</small>' : '') + '</span>';
+                '<span class="b"><b>' + esc(e.title || '') + '</b>' + extra + '</span>';
               body.appendChild(row);
             });
           }

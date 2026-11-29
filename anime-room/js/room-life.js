@@ -64,6 +64,7 @@
       plants: [],
       bed: { tidyAt: 0 },
       cat: { fedAt: 0 },
+      tank: { fedAt: 0 },      // 鱼缸：一天一喂，饿了鱼就不爱动弹
       lastTick: 0,
     };
   }
@@ -78,8 +79,10 @@
     if (!Array.isArray(r.plants)) r.plants = [];
     if (!isObject(r.bed)) r.bed = { tidyAt: 0 };
     if (!isObject(r.cat)) r.cat = { fedAt: 0 };
+    if (!isObject(r.tank)) r.tank = { fedAt: 0 };
     if (!isFiniteNumber(r.bed.tidyAt)) r.bed.tidyAt = 0;
     if (!isFiniteNumber(r.cat.fedAt)) r.cat.fedAt = 0;
+    if (!isFiniteNumber(r.tank.fedAt)) r.tank.fedAt = 0;
     if (!isFiniteNumber(r.lastTick)) r.lastTick = 0;
 
     var seenF = Object.create(null);
@@ -189,7 +192,8 @@
   // which maps tidyAt === 0 to stage 0.
   function daysSince(ts, now) {
     if (!isFiniteNumber(ts) || ts <= 0) return 0;
-    var d = Math.floor((now - ts) / DAY);
+    var t = isFiniteNumber(now) ? now : Date.now();
+    var d = Math.floor((t - ts) / DAY);
     return d > 0 ? d : 0;
   }
 
@@ -201,6 +205,27 @@
 
   function hungryDays(now) {
     return daysSince(currentRoom().cat.fedAt, now);
+  }
+
+  // 鱼和有毛的不一样：猫饿了只是去吃，鱼是「越饿越不动」。
+  // fishMood() 给画面用一个 0.08~1 的活络度——12 小时内满血，48 小时贴缸底。
+  function fishFedAt() {
+    var r = currentRoom();
+    return r.tank && isFiniteNumber(r.tank.fedAt) ? r.tank.fedAt : 0;
+  }
+
+  function fishMood(now) {
+    var t = isFiniteNumber(now) ? now : Date.now();
+    var fed = fishFedAt();
+    if (fed <= 0) return 1;                     // 从没喂过：先当刚喂过，别一进门就是一缸死鱼
+    var h = (t - fed) / 3600000;
+    if (h <= 12) return 1;
+    if (h >= 72) return 0.05;                   // 三天不喂：几乎不动
+    return 1 - 0.95 * ((h - 12) / 60);
+  }
+
+  function fishHungryDays(now) {
+    return daysSince(fishFedAt(), now);
   }
 
   function findPlant(room, id) {
@@ -491,6 +516,16 @@
     return room.cat.fedAt;
   }
 
+  function feedFish() {
+    var room = normalize(currentRoom());
+    if (!isObject(room.tank)) room.tank = { fedAt: 0 };
+    room.tank.fedAt = Date.now();
+    emit('room:feedfish', { at: room.tank.fedAt });
+    persist(room);
+    notify({ type: 'feedfish' });
+    return room.tank.fedAt;
+  }
+
   function canSleep() {
     return bedLevel(Date.now()) < 2;
   }
@@ -499,10 +534,12 @@
     return { kind: kind, ref: ref, priority: priority, reason: reason };
   }
 
-  // Priority order from TASKS/007: 床单 > 猫 > 花 > 地 > 工作 > 休闲 > 发呆.
+  // Priority order from TASKS/007: 床单 > 猫 > 鱼 > 花 > 地 > 工作 > 休闲 > 发呆
+  // （鱼插在猫后面：一天喂一次就够，但拖过一天鱼就开始蔫）。
   // Only state.room signals are available in this card, so "work"/"leisure"
   // are opt-in via the optional (non-contract) ctx argument; without a signal
   // they are skipped and the queue falls through to "idle".
+  // ctx.tank === false 表示房间里没摆鱼缸（app.js 传进来），这时不派喂鱼的活。
   function nextTask(ctx) {
     var now = Date.now();
     var room = normalize(currentRoom());
@@ -514,24 +551,29 @@
     var hungry = hungryDays(now);
     if (hungry >= 1) return task('feed', 'cat', 2, '猫 ' + hungry + ' 天没喂了');
 
+    if (c.tank !== false) {
+      var fishDays = fishHungryDays(now);
+      if (fishDays >= 1) return task('feedfish', 'tank', 3, '鱼 ' + fishDays + ' 天没喂了');
+    }
+
     var worst = null;
     for (var i = 0; i < room.plants.length; i++) {
       var p = room.plants[i];
       if (p.water <= PLANT_TASK_WATER && (!worst || p.water < worst.water)) worst = p;
     }
-    if (worst) return task('water', worst.id, 3, '花蔫了（water=' + worst.water + '）');
+    if (worst) return task('water', worst.id, 4, '花蔫了（water=' + worst.water + '）');
 
     if (room.dust.floor.length >= FLOOR_TASK_MIN) {
       var cell = room.dust.floor[0];
       for (var f = 1; f < room.dust.floor.length; f++) {
         if (room.dust.floor[f].level > cell.level) cell = room.dust.floor[f];
       }
-      return task('clean', { gx: cell.gx, gz: cell.gz }, 4, '地上 ' + room.dust.floor.length + ' 块脏砖');
+      return task('clean', { gx: cell.gx, gz: cell.gz }, 5, '地上 ' + room.dust.floor.length + ' 块脏砖');
     }
 
-    if (c.working) return task('work', 'desk', 5, '想赚点钱 / 你也在工作');
-    if (c.wantLeisure) return task('leisure', 'tv', 6, '想看电影 / 刷 B 站');
-    return task('idle', null, 7, '什么都不急');
+    if (c.working) return task('work', 'desk', 6, '想赚点钱 / 你也在工作');
+    if (c.wantLeisure) return task('leisure', 'tv', 7, '想看电影 / 刷 B 站');
+    return task('idle', null, 8, '什么都不急');
   }
 
   // She landed on (gx, gz): only a dirty cell can trigger a slip, and even
@@ -596,6 +638,10 @@
     water: water,
     tidyBed: tidyBed,
     feedCat: feedCat,
+    feedFish: feedFish,
+    fishMood: fishMood,
+    fishHungryDays: fishHungryDays,
+    fishFedAt: fishFedAt,
     canSleep: canSleep,
     nextTask: nextTask,
     trySlip: trySlip,

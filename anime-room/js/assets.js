@@ -886,6 +886,227 @@
     return g;
   };
 
+  // ------------------------------------------------------------------ 鱼缸
+  // 参考图：灰紫三开门柜 + 顶上一只玻璃缸，缸里砂石 / 沉木 / 水草 / 一群橙红小鱼，
+  // 顶上一条灯带。会动的东西都挂在 userData.fish 上，app.js 的 animateProps 每帧推进：
+  //   list（鱼）、bubbles（气泡）、food（鱼食）、waterMat / glassMat（水面呼吸）
+  // 喂没喂看 room-life 的 room.tank.fedAt：fishMood 从 1 掉到 0.08，
+  // 越饿游得越慢、越贴缸底、尾巴几乎不摆——「不喂鱼，鱼会不爱动弹」。
+  B.fishtank = function () {
+    var g = new T.Group();
+    var CAB = 0x8b91a4;          // 灰紫柜体（对着参考图取的色）
+    var CAB_DK = 0x757b8e;
+    var CAB_LT = 0xa3a9bb;
+    var TRIM = 0x2f3344;
+    // 房间是 toon 光照：背对光源的面会掉到最暗那一档。缸里的东西要是也走 toon，
+    // 深色背面 + 半透明水一叠就糊成一块板。所以缸内一律给一点自发光，让它们一直是
+    // 参考图里那种「被顶上灯带打亮」的亮色。
+    function lit(color, ei) {
+      return PR.mat(color, { emissive: color, ei: ei == null ? 0.45 : ei });
+    }
+
+    // ---- 柜体：落地 → 台面
+    PR.put(g, PR.box(1.46, 1.0, 0.56, CAB), 0, 0.56, 0);
+    [[-0.63, -0.23], [0.63, -0.23], [-0.63, 0.23], [0.63, 0.23]].forEach(function (p) {
+      PR.put(g, PR.box(0.06, 0.08, 0.06, CAB_DK), p[0], 0.04, p[1]);
+    });
+    [-0.48, 0, 0.48].forEach(function (x) {
+      PR.put(g, PR.box(0.46, 0.92, 0.015, CAB_DK), x, 0.57, 0.284);   // 门缝/门框
+      PR.put(g, PR.box(0.42, 0.86, 0.02, CAB), x, 0.57, 0.292);        // 门板
+      PR.put(g, PR.box(0.34, 0.78, 0.012, CAB_LT), x, 0.57, 0.302);    // 门板内凹面
+      PR.put(g, PR.box(0.09, 0.012, 0.014, CAB_DK), x, 0.24, 0.305);   // 门底一道横槽
+    });
+    PR.put(g, PR.box(1.52, 0.06, 0.62, CAB_DK), 0, 1.07, 0);           // 台面沿
+
+    // ---- 缸体（无框玻璃缸：玻璃几乎不可见，所以只留水面和水色，不摆玻璃板）
+    var floorY = 1.13;
+    var topY = 1.745;
+    var waterY = 1.665;
+    PR.put(g, PR.box(1.46, 0.05, 0.58, TRIM), 0, 1.105, 0);            // 缸底托板
+    PR.put(g, PR.box(1.42, 0.60, 0.012, lit(0x24505a, 0.4)), 0, 1.44, -0.268);  // 深水背景板
+
+    var waterMat = new T.MeshBasicMaterial({
+      color: 0x4a9fa8, transparent: true, opacity: 0.2, depthWrite: false,
+    });
+    var water = PR.put(g, PR.box(1.40, 0.53, 0.52, 0, { material: waterMat }), 0, 1.44, 0);
+    water.castShadow = false;
+    water.receiveShadow = false;
+    // 水面：一层薄薄的水皮 + 前沿一条亮线
+    var surfaceMat = new T.MeshBasicMaterial({
+      color: 0x9fd8dd, transparent: true, opacity: 0.2, depthWrite: false,
+    });
+    var surface = PR.put(g, PR.box(1.40, 0.012, 0.52, 0, { material: surfaceMat }), 0, waterY, 0);
+    surface.castShadow = false;
+    surface.receiveShadow = false;
+    var line = PR.put(g, PR.box(1.40, 0.014, 0.012, 0, {
+      material: new T.MeshBasicMaterial({ color: 0xd6f7f8, transparent: true, opacity: 0.55, depthWrite: false }),
+    }), 0, waterY, 0.262);
+    line.castShadow = false;
+    line.receiveShadow = false;
+
+    // 顶口一圈黑边（缸沿）
+    [0.268, -0.268].forEach(function (z) {
+      PR.put(g, PR.box(1.46, 0.026, 0.026, TRIM), 0, topY, z);
+      PR.put(g, PR.box(1.46, 0.02, 0.02, TRIM), 0, 1.145, z);
+    });
+    [-0.727, 0.727].forEach(function (x) {
+      PR.put(g, PR.box(0.026, 0.026, 0.56, TRIM), x, topY, 0);
+      PR.put(g, PR.box(0.02, 0.02, 0.56, TRIM), x, 1.145, 0);
+    });
+
+    // ---- 砂石
+    PR.put(g, PR.box(1.40, 0.075, 0.50, 0, { receive: false, material: lit(0xbf9a66, 0.4) }), 0, 1.172, 0);
+    var rg = PR.rng(20261129);
+    for (var s = 0; s < 18; s++) {
+      var px = -0.62 + rg() * 1.24;
+      var pz = -0.18 + rg() * 0.36;
+      var pebCol = s % 3 === 0 ? 0xb08f63 : 0xe8d3a4;
+      var peb = PR.sphere(0.016 + rg() * 0.014, 0, { seg: 6, cast: false, material: lit(pebCol, 0.4), receive: false });
+      peb.scale.set(1, 0.6, 1);
+      PR.put(g, peb, px, 1.212, pz);
+    }
+
+    // 砂床起伏：几摊小丘，别让缸底是一块平地
+    [[-0.42, 0.10, 0.22, 0.05], [0.02, -0.13, 0.26, 0.055], [0.34, 0.08, 0.20, 0.045]].forEach(function (m) {
+      var mound = PR.sphere(1, 0, { seg: 9, receive: false, material: lit(0xb18f5e, 0.36) });
+      mound.scale.set(m[2], m[3], 0.16);
+      PR.put(g, mound, m[0], 1.208, m[1]);
+    });
+    // ---- 沉木：一根斜着横过半缸（参考图那根枝），再压一根短枝
+    var branch = PR.cyl(0.018, 0.03, 0.92, 7, 0, { material: lit(0x9a7048, 0.34), receive: false });
+    branch.rotation.set(0.1, 0.22, Math.PI / 2 - 0.30);
+    PR.put(g, branch, -0.02, 1.25, -0.02);
+    var branch2 = PR.cyl(0.012, 0.022, 0.52, 6, 0, { material: lit(0x84593a, 0.34), receive: false });
+    branch2.rotation.set(0.18, -0.5, Math.PI / 2 - 0.95);
+    PR.put(g, branch2, 0.18, 1.38, 0.03);
+    var twig = PR.cyl(0.007, 0.014, 0.3, 5, 0, { material: lit(0x7a5231, 0.32), receive: false });
+    twig.rotation.set(0, 0.4, 0.75);
+    PR.put(g, twig, -0.38, 1.36, 0.0);
+
+    // ---- 水草：右边一丛高的、左边一丛矮的、几点红
+    var GRASS = [0.30, 0.36, 0.42, 0.48, 0.54, 0.60, 0.25];
+    GRASS.forEach(function (x, i) {
+      var h = 0.26 + (i % 3) * 0.10;
+      var blade = PR.cone(0.026, h, 5, 0, { cast: false, receive: false, material: lit(i % 2 ? 0x5fae63 : 0x47985a, 0.4) });
+      blade.rotation.z = (i % 2 ? 1 : -1) * (0.05 + 0.03 * (i % 3));
+      PR.put(g, blade, x, 1.16 + h / 2, -0.04 + (i % 3) * 0.07);
+    });
+    for (var b2 = 0; b2 < 9; b2++) {
+      var bx = -0.60 + b2 * 0.036;
+      var bh = 0.13 + rg() * 0.10;
+      var bl = PR.cone(0.024, bh, 5, 0, {
+        cast: false, receive: false,
+        material: lit(b2 % 4 === 0 ? 0xc2675c : (b2 % 2 ? 0x47985a : 0x5fae63), 0.4),
+      });
+      bl.rotation.z = (b2 % 2 ? 1 : -1) * 0.22;
+      PR.put(g, bl, bx, 1.16 + bh / 2, 0.07 + rg() * 0.14);
+    }
+    // 石头
+    [[-0.22, 0.10, 0.075], [0.14, -0.10, 0.06], [0.48, 0.13, 0.05]].forEach(function (r) {
+      var rock = PR.sphere(r[2], 0, { seg: 7, receive: false, material: lit(0xa8a89c, 0.34) });
+      rock.scale.set(1.25, 0.55, 1.0);
+      PR.put(g, rock, r[0], 1.22, r[1]);
+    });
+
+    // ---- 顶灯：参考图是一整块黑顶罩；这里改成靠后的一条灯箱，
+    // 顶上留开口——从等距视角能看见水面和鱼，缸里也亮。
+    PR.put(g, PR.box(1.50, 0.09, 0.20, 0x363a48), 0, topY + 0.03, -0.19);
+    var led = PR.box(1.34, 0.02, 0.12, 0, { material: lit(0xfff6e0, 0.95), cast: false });
+    led.userData.glow = true;
+    PR.put(g, led, 0, topY - 0.028, -0.185);
+    var scr = PR.box(0.13, 0.034, 0.014, 0, { material: lit(0x1b2a2a, 0.42), cast: false });
+    scr.userData.glow = true;
+    PR.put(g, scr, -0.56, topY + 0.035, 0.086);
+    var scrLed = PR.box(0.045, 0.009, 0.004, 0, { material: lit(0x39d6a8, 0.9), cast: false });
+    PR.put(g, scrLed, -0.597, topY + 0.038, 0.094);
+
+    // ---- 鱼
+    var FISH_COLORS = [0xff7a34, 0xf8683c, 0xff8c3a, 0xff6f2e, 0xffa03c, 0xf25f45];
+    var list = [];
+    for (var f = 0; f < 8; f++) {
+      var fg = new T.Group();
+      var bodyMat = lit(FISH_COLORS[f % FISH_COLORS.length], 0.42);
+      var body = new T.Mesh(new T.SphereGeometry(0.046, 9, 7), bodyMat);
+      body.scale.set(0.52, 0.8, 1.3);
+      body.castShadow = false;
+      fg.add(body);
+      var bellyMat = lit(0xffd9a8, 0.38);
+      var belly = new T.Mesh(new T.SphereGeometry(0.03, 8, 6), bellyMat);
+      belly.scale.set(0.46, 0.55, 1.1);
+      belly.position.set(0, -0.016, 0.004);
+      fg.add(belly);
+      var tailMat = lit(0xffb27a, 0.4);
+      var tail = new T.Mesh(new T.ConeGeometry(0.03, 0.058, 6), tailMat);
+      tail.rotation.x = -Math.PI / 2;
+      tail.scale.set(1, 1, 0.45);
+      tail.position.set(0, 0.002, -0.072);
+      tail.castShadow = false;
+      fg.add(tail);
+      var fin = new T.Mesh(new T.ConeGeometry(0.014, 0.034, 5), tailMat);
+      fin.rotation.x = Math.PI / 2;
+      fin.position.set(0, 0.034, 0.004);
+      fin.castShadow = false;
+      fg.add(fin);
+      var eye = new T.Mesh(new T.SphereGeometry(0.009, 5, 4), new T.MeshBasicMaterial({ color: 0x2a1a14 }));
+      eye.position.set(0.014, 0.010, 0.046);
+      fg.add(eye);
+      var eye2 = eye.clone();
+      eye2.position.x = -0.014;
+      fg.add(eye2);
+      var lane = f % 3;
+      list.push({
+        g: fg,
+        tail: tail,
+        ph: f * 1.37 + 0.4,
+        sp: 0.55 + (f % 4) * 0.22,
+        // 出发点收在缸内偏中间的地方，给摆幅留余量——原来 x0 到 ±0.44、摆幅又 0.46，
+        // 叠起来会跑到 ±0.9，缸才 ±0.70，于是有鱼从侧壁穿出去。
+        x0: -0.32 + (f * 0.09) % 0.64,
+        y0: 0.14 + lane * 0.30 + rg() * 0.10,
+        z0: -0.05 + rg() * 0.10,
+      });
+      fg.position.set(0, 1.40, 0);
+      g.add(fg);
+    }
+
+    // ---- 气泡（从砂石里冒到水面）
+    var bubbles = [];
+    for (var bb = 0; bb < 6; bb++) {
+      var bm = new T.MeshBasicMaterial({ color: 0xeafcff, transparent: true, opacity: 0.5, depthWrite: false });
+      var bub = new T.Mesh(new T.SphereGeometry(0.009 + rg() * 0.006, 5, 4), bm);
+      bub.position.set(-0.58 + rg() * 0.18, 1.22 + rg() * 0.4, -0.12 + rg() * 0.2);
+      bub.castShadow = false;
+      g.add(bub);
+      bubbles.push(bub);
+    }
+
+    // ---- 鱼食（只有喂完那一两秒露脸）
+    var food = new T.Group();
+    var foodMat = new T.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9, depthWrite: false });
+    for (var fd = 0; fd < 9; fd++) {
+      var flake = new T.Mesh(new T.SphereGeometry(0.008, 4, 3), foodMat);
+      flake.position.set(-0.24 + rg() * 0.54, waterY - 0.03 - rg() * 0.08, -0.06 + rg() * 0.16);
+      food.add(flake);
+    }
+    food.visible = false;
+    g.add(food);
+
+    g.userData.fish = {
+      list: list,
+      bubbles: bubbles,
+      food: food,
+      foodMat: foodMat,
+      waterMat: waterMat,
+      glassMat: surfaceMat,
+      mood: 1,
+      moodAt: 0,
+      phase: rg() * 10,
+      feedT: 0,
+      floorY: floorY,
+      waterTop: waterY,
+    };
+    return g;
+  };
   PR.builders = B;
 
   // --------------------------------------------------------------- item list
@@ -911,6 +1132,7 @@
     { id: 'plant', name: '绿植', cat: 'decor', w: 0.55, d: 0.55, h: 0.8, build: function () { return B.plant(); } },
     { id: 'palm', name: '大绿植', cat: 'decor', w: 0.9, d: 0.9, h: 2.0, build: function () { return B.palm(); } },
     { id: 'catbed', name: '猫窝', cat: 'decor', w: 0.85, d: 0.85, h: 0.6, build: function () { return B.catbed(); } },
+    { id: 'fishtank', name: '鱼缸', cat: 'furniture', w: 1.5, d: 0.62, h: 1.82, build: function () { return B.fishtank(); } },
     { id: 'robot', name: '小机器人', cat: 'decor', w: 0.5, d: 0.5, h: 0.68, build: function () { return B.robot(); } },
     { id: 'telescope', name: '望远镜', cat: 'decor', w: 0.6, d: 0.6, h: 0.95, build: function () { return B.telescope(); } },
     { id: 'cushion', name: '坐垫', cat: 'decor', w: 0.7, d: 0.7, h: 0.2, build: function () { return B.cushion(); } },

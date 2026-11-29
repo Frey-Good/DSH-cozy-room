@@ -122,6 +122,8 @@
       var st = [];
       if (PR.weather && PR.weather.kind) st.push('外面' + (PR.weather.kind === 'rain' ? '在下雨' : PR.weather.kind === 'snow' ? '在下雪' : '天气' + PR.weather.kind));
       body.state = st.join('；');
+      // 她自己的房间长什么样：宿主会把它放进提示词，问「鱼缸在哪儿」就答得出来
+      if (PR.look && PR.look.text) body.room = String(PR.look.text() || '').slice(0, 900);
     } catch (e) {}
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 8000) : null;

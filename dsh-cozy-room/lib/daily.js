@@ -56,6 +56,8 @@ export function createDaily(deps) {
   const noteDir = path.join(dataDir, NOTE_DIR_NAME);
   const composeModel = deps.compose;
   const searchMemories = typeof deps.searchMemories === 'function' ? deps.searchMemories : null;
+  // 带「这条让你想起…」的检索：写日记 / 睡着提炼时，新事能接上旧事
+  const memoryTraces = typeof deps.memoryTraces === 'function' ? deps.memoryTraces : null;
   const appendMemory = typeof deps.appendMemory === 'function' ? deps.appendMemory : () => 0;
   const logger = deps.logger || null;
   const autoTried = Object.create(null);
@@ -97,12 +99,21 @@ export function createDaily(deps) {
       const notes = Array.isArray(book.notes) ? book.notes : [];
       for (const n of notes) {
         if (!n || !inDay(n.ts)) continue;
+        // 三段式：讲了什么（内容）→ 我怎么想 → 落回我自己。
+        // 老笔记没有 what/self，就退回 summary/thought，日志照样写得出来。
+        const what = String(n.what || n.summary || '').trim();
+        const feel = String(n.feel || n.thought || '').trim();
+        const self = String(n.self || '').trim();
         out.push({
           t: n.ts,
           kind: 'read',
           icon: '📖',
           title: String(book.title || '一本书').trim(),
-          detail: clip(n.thought || n.quote || n.summary || '', 200),
+          detail: clip(feel || n.thought || n.quote || what, 200),
+          what: clip(what, 220),
+          feel: clip(feel, 220),
+          self: clip(self, 160),
+          quote: clip(String(n.quote || ''), 160),
           ref: String(book.id || ''),
           auto: !!n.auto,
           chunk: n.chunk,
@@ -113,12 +124,19 @@ export function createDaily(deps) {
 
     for (const v of readVideos()) {
       if (!inDay(v.watchedAt)) continue;
+      const note = (v.notes && typeof v.notes === 'object') ? v.notes : {};
+      const what = String(note.content || (v.digest && v.digest.summary) || '').trim();
+      const feel = String(note.feel || note.thought || v.herLine || '').trim();
+      const self = String(note.self || '').trim();
       out.push({
         t: v.watchedAt,
         kind: 'watch',
         icon: '🎬',
         title: String(v.title || ''),
-        detail: clip(v.herLine || v.desc || '', 200),
+        detail: clip(feel || v.desc || '', 200),
+        what: clip(what, 220),
+        feel: clip(feel, 220),
+        self: clip(self, 160),
         ref: String(v.id || v.bv || ''),
         payer: v.payer === 'you' ? 'you' : 'self',
         up: String(v.up || ''),
@@ -271,17 +289,36 @@ export function createDaily(deps) {
   }
 
   // ---------------------------------------------------------------- 写日记
+  // 写日记用的一行：看书 / 看视频都按「内容 → 我的感想 → 落回我自己」三段给，
+  // 让她写的时候能顺着这三格往下想，也让 later 整理时有结构可依。
   function eventLine(e) {
+    const parts = [];
+    if (e.what) parts.push('内容：' + e.what);
+    if (e.feel) parts.push('我的感想：' + e.feel);
+    if (e.self) parts.push('落回我自己：' + e.self);
+    const tail = parts.length ? '：' + parts.join('｜') : (e.detail ? '：' + e.detail : '');
     if (e.kind === 'read') {
       const part = e.chunk != null && e.chunks ? `第 ${Number(e.chunk) + 1}/${e.chunks} 段` : '';
-      return `- ${hhmm(e.t)} 看书《${e.title}》${part}${e.detail ? '：' + e.detail : ''}`;
+      return `- ${hhmm(e.t)} 看书《${e.title}》${part}${tail}`;
     }
     if (e.kind === 'watch') {
-      return `- ${hhmm(e.t)} 看视频《${e.title}》${e.payer === 'you' ? '（ta 派给我的）' : '（我自己刷到的）'}${e.detail ? '：' + e.detail : ''}`;
+      return `- ${hhmm(e.t)} 看视频《${e.title}》${e.payer === 'you' ? '（ta 派给我的）' : '（我自己刷到的）'}${tail}`;
     }
     if (e.kind === 'money') return `- ${hhmm(e.t)} 零花钱 ${e.detail}（${e.title}）`;
     if (e.kind === 'chat') return `- ${hhmm(e.t)} 跟 ta 聊了 ${e.count} 句`;
     return `- ${hhmm(e.t)} ${e.title || ''}`;
+  }
+
+  /** 今天这些事，让她想起哪些旧事（检索层会写成「A　←　让你想起：B」）。 */
+  function relatedMemories(events, limit) {
+    const hay = events.map((e) => [e.title, e.what, e.detail, e.self].filter(Boolean).join(' ')).join(' ');
+    if (typeof memoryTraces === 'function') {
+      try { return memoryTraces(hay, limit) || []; } catch { /* 退到旧接口 */ }
+    }
+    if (typeof searchMemories === 'function') {
+      try { return searchMemories(hay, limit) || []; } catch { /* ignore */ }
+    }
+    return [];
   }
 
   function previousNote(day) {
@@ -360,6 +397,8 @@ export function createDaily(deps) {
     '你在帮一个人把「这一天的日志」沉淀成长期记忆。',
     '输出 1–3 条记忆：第一人称，每条 30–60 字。',
     '每条只讲一件留得住的事：她注意到了什么、想做什么、对什么改了看法、跟 ta 之间发生了什么。',
+    '看书 / 看视频那几条，先记住「内容」一句，再记住「她怎么想」，最后记住「所以她想要什么 / 她该怎么样」——三段压成一句，别只抄内容。',
+    '如果今天的某件事跟旧记忆是一回事（下面会给出「让你想起…」的旧事），就写成「这跟我以前…是一回事 / 不是一回事」，别当成全新的一件孤立的事。',
     '不要总结腔（如「今天很充实」），不要重复原句，不要写日期，不要解释，每行以「- 」开头。',
   ].join('\n');
 
@@ -374,17 +413,12 @@ export function createDaily(deps) {
     const selfText = readText(path.join(dataDir, 'self.md')).replace(/^#\s*我是谁\s*$/m, '').trim();
     const userText = readText(path.join(dataDir, 'user.md')).replace(/^#\s*我认识的 ta\s*$/m, '').trim();
     // 感想必须长在她现在的大脑上：把和今天这些事有关的记忆捞几条进来
-    const related = (() => {
-      if (typeof searchMemories !== 'function') return [];
-      try {
-        return searchMemories(events.map((e) => String(e.title || '') + ' ' + String(e.detail || '')).join(' '), 5) || [];
-      } catch { return []; }
-    })();
+    const related = relatedMemories(events, 6);
     const system = [
       '你在写一个人的日记。她的名字是「大肥鱼」。',
       selfText ? '她是这样的人：\n' + clip(selfText, 1200) : '',
       userText ? '她认识的 ta：\n' + clip(userText, 600) : '',
-      related.length ? '她脑子里现在还记着这些事：\n- ' + related.join('\n- ') : '',
+      related.length ? '她脑子里现在还记着这些事（箭头后面是这条让她想起来的旧事）：\n- ' + related.join('\n- ') : '',
       '写今天的日记：第一人称，只写给自己看，不是汇报给 ta，也不是任务总结。',
       '规则：',
       '- 200–320 字，分 2–3 段，段间空一行。',
@@ -520,12 +554,14 @@ export function createDaily(deps) {
     if (!composeModel) return { ok: false, reason: 'model-missing', day };
 
     const events = collectEvents(day);
+    const related = relatedMemories(events, 6);
     const user = [
       `这天是 ${dayLabel(day)}。`,
       rec.note ? '我那天写过：\n' + rec.note : '',
       '',
       '那天做过的事：',
       ...events.slice(0, MAX_EVENTS_IN_PROMPT).map(eventLine),
+      related.length ? '\n这些旧事跟今天有关（箭头后面是这条让她想起来的更早的事）：\n- ' + related.join('\n- ') : '',
     ].filter(Boolean).join('\n');
 
     let r = null;

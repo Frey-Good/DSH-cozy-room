@@ -22,6 +22,7 @@ PR.mind = (function () {
     { kind: 'read', re: /(看书|读书|阅读|看会儿书|看会书|看看书|读读书|看一会儿书)/, line: '好，我看会儿书。', refuse: ['等我看完这页。', '现在不想看。'] },
     { kind: 'water', re: /(浇花|浇水|花渴了)/, line: '好，我去浇水。', refuse: ['等下再浇。', '它还没蔫呢。'] },
     { kind: 'feed', re: /(喂猫|猫饿了|给猫吃)/, line: '好，我去喂猫。', refuse: ['猫刚吃过。', '等会儿喂。'] },
+    { kind: 'feedfish', re: /(喂鱼|鱼饿了|鱼没吃|给鱼吃|撒点鱼食|鱼食)/, line: '好，我去喂鱼。', refuse: ['鱼刚吃过。', '等会儿再喂。'] },
     { kind: 'tidy', re: /(铺床|整理床|床单)/, line: '好，我铺一下床。', refuse: ['床还没乱。', '晚点再说。'] },
   ];
 
@@ -89,6 +90,10 @@ PR.mind = (function () {
       if (cmd.kind === 'feed') {
         var fed = room && room.cat && room.cat.fedAt ? (Date.now() - room.cat.fedAt) : 1e12;
         if (fed < 6 * 3600 * 1000) return { kind: 'feed', refused: false, line: '猫刚吃过。' };
+      }
+      if (cmd.kind === 'feedfish') {
+        var tfed = room && room.tank && room.tank.fedAt ? (Date.now() - room.tank.fedAt) : 1e12;
+        if (tfed < 8 * 3600 * 1000) return { kind: 'feedfish', refused: false, line: '鱼刚吃过，水里还有食呢。' };
       }
       if (cmd.kind === 'tidy') {
         var tidy = room && room.bed && room.bed.tidyAt ? (Date.now() - room.bed.tidyAt) : 1e12;

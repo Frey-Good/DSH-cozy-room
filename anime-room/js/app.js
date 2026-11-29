@@ -712,12 +712,14 @@
     tidy: '工作状态-清点归档',
     wipe: '碎碎念-擦桌碎碎念',
     feed: '原地蹲下玩玩具汽车',
+    feedfish: '自制:浇水-A',
   };
   var CHORE_LINE = {
     clean: ['这里有点脏…', '擦一擦。', '灰尘好多。'],
     water: ['该浇水了。', '有点蔫了…', '喝点水吧。'],
     tidy: ['床单该理一理了。', '铺平一点。'],
     feed: ['猫饿了。', '来吃饭啦。'],
+    feedfish: ['鱼饿了。', '撒点鱼食。', '它们都贴缸底了…'],
   };
 
   function choreSay(kind) {
@@ -725,10 +727,49 @@
     say(lines[Math.floor(Math.random() * lines.length)], 2200);
   }
 
+  function tankItem() {
+    for (var i = 0; i < state.items.length; i++) {
+      if (state.items[i].def && state.items[i].def.id === 'fishtank') return state.items[i];
+    }
+    return null;
+  }
+
+  // 这个落脚点站得下吗：在屋里、不压着别的家具
+  function standFree(x, z, self) {
+    if (x < EDGE + 0.1 || z < EDGE + 0.1) return false;
+    if (x > R.w - EDGE - 0.1 || z > R.d - EDGE - 0.1) return false;
+    for (var i = 0; i < state.items.length; i++) {
+      var it = state.items[i];
+      if (it === self || it.wall || it.def.flat) continue;
+      var g = footprint(it.def, it.rot);
+      if (Math.abs(x - it.x) < g.w / 2 + 0.2 && Math.abs(z - it.z) < g.d / 2 + 0.2) return false;
+    }
+    return true;
+  }
+
   function choreSpot(task) {
     var ch = state.char;
     if (task.kind === 'tidy' && ch && ch.anchors) return { x: ch.anchors.bed.x, z: ch.anchors.bed.z };
     if (task.kind === 'feed' && ch && ch.anchors) return { x: ch.anchors.cat.x, z: ch.anchors.cat.z };
+    if (task.kind === 'feedfish') {
+      var tank = tankItem();
+      if (!tank) return null;
+      // 缸的正面朝 +z，转了 90° 就跟着转到侧面。缸前方被墙/家具顶住时
+      // 依次退到两侧、背面——总得有个站得住的位置，不然这条任务会一直卡住。
+      var a = tank.rot || 0;
+      var half = (tank.def.w || 1.5) / 2;
+      var deep = (tank.def.d || 0.62) / 2;
+      var cands = [
+        { x: tank.x + Math.sin(a) * (deep + 0.46), z: tank.z + Math.cos(a) * (deep + 0.46) },
+        { x: tank.x + Math.cos(a) * (half + 0.42), z: tank.z - Math.sin(a) * (half + 0.42) },
+        { x: tank.x - Math.cos(a) * (half + 0.42), z: tank.z + Math.sin(a) * (half + 0.42) },
+        { x: tank.x - Math.sin(a) * (deep + 0.46), z: tank.z - Math.cos(a) * (deep + 0.46) }
+      ];
+      for (var ci = 0; ci < cands.length; ci++) {
+        if (standFree(cands[ci].x, cands[ci].z, tank)) return cands[ci];
+      }
+      return { x: tank.x, z: tank.z };
+    }
     if (task.kind === 'wipe') {
       var wid = task.ref && (task.ref.id || task.ref);
       for (var wi = 0; wi < state.items.length; wi++) {
@@ -768,13 +809,13 @@
     try {
       var dirty = PR.roomlife.dirtyList ? PR.roomlife.dirtyList() : [];
       var dusty = dirty.filter(function (x) { return x.kind === 'item'; });
-      task = PR.roomlife.nextTask({ working: state.working });
+      task = PR.roomlife.nextTask({ working: state.working, tank: !!tankItem() });
       // furniture dust has no roomlife task of its own: wipe it before re-sweeping floors
       if (dusty.length && (!task || task.kind === 'idle' || task.kind === 'work' || task.kind === 'leisure' || task.kind === 'clean')) {
         task = { kind: 'wipe', ref: { id: dusty[0].id }, priority: (task && task.priority) || 4, reason: '家具落灰' };
       }
     } catch (e) { return false; }
-    if (!task || ['clean', 'wipe', 'water', 'tidy', 'feed'].indexOf(task.kind) < 0) return false;
+    if (!task || ['clean', 'wipe', 'water', 'tidy', 'feed', 'feedfish'].indexOf(task.kind) < 0) return false;
     var spot = choreSpot(task);
     if (!spot) return false;
 
@@ -795,14 +836,18 @@
         else if (c.kind === 'water') PR.roomlife.water(c.ref && (c.ref.id || c.ref));
         else if (c.kind === 'tidy') PR.roomlife.tidyBed();
         else if (c.kind === 'feed') PR.roomlife.feedCat();
+        else if (c.kind === 'feedfish') PR.roomlife.feedFish();
       } catch (e) {}
       if (PR.roomVisuals && PR.roomVisuals.celebrate) {
-        try { PR.roomVisuals.celebrate(c.kind, c.ref); } catch (e) {}
+        try {
+          var tankRec = c.kind === 'feedfish' ? tankItem() : null;
+          PR.roomVisuals.celebrate(c.kind, tankRec ? { id: tankRec.uid } : c.ref);
+        } catch (e) {}
       }
       // everything done: stretch + happy hop, once per cleanup round
       try {
-        var nt = PR.roomlife.nextTask();
-        var busy = nt && ['clean', 'wipe', 'water', 'tidy', 'feed'].indexOf(nt.kind) >= 0;
+        var nt = PR.roomlife.nextTask({ tank: !!tankItem() });
+        var busy = nt && ['clean', 'wipe', 'water', 'tidy', 'feed', 'feedfish'].indexOf(nt.kind) >= 0;
         if (!busy && !state.allCleanAt) {
           state.allCleanAt = Date.now();
           if (state.char && state.char.obj && state.char.obj.playExtra) {
@@ -1715,6 +1760,7 @@
     ['display', 3.8, 0.45, 0],
     ['catbed', 4.85, 0.6, 0],
     ['lamp', 3.3, 2.25, 0],
+    ['fishtank', 0.42, 1.2, Math.PI / 2],
     ['plant', 7.6, 1.25, 0],
     ['palm', 7.45, 3.3, 0],
     ['side', 7.3, 2.7, 0],
@@ -1752,9 +1798,130 @@
     });
   }
 
+  // ---- 让她「看得见」自己的房间 --------------------------------------------------
+  // 房间是斜着看的：x 越大越偏画面右，z 越大越靠近观众；北墙(z=0)有窗、是画面右上那面，
+  // 西墙(x=0)是画面左那面，东南两面敞着。所以描述只用「哪面墙 / 谁的旁边 / 画面左右里外」，
+  // 跟 ta 眼睛看到的是同一套词。这段话随每次聊天发给宿主（不花模型调用）。
+  var LOOK_MAIN = ['bed', 'computer', 'sofa', 'table', 'rug', 'roundRug', 'wardrobe', 'shelf', 'fishtank', 'tv'];
+  var lookTimer = 0;
+  var lookSent = '';
+
+  function lookZone(it) {
+    var R = PR.ROOM || { w: 8, d: 8 };
+    var hw = (+it.def.w || 1) / 2;
+    var hd = (+it.def.d || 1) / 2;
+    var out = [];
+    if (it.x - hw <= 0.45) out.push('靠西墙');
+    else if (it.x + hw >= R.w - 0.45) out.push('靠东边');
+    if (it.z - hd <= 0.45) out.push('靠北墙');
+    else if (it.z + hd >= R.d - 0.45) out.push('靠南边');
+    // 斜着看：x-z 是画面左右（房间中心 = 0），x+z 是画面上下（中心 = (w+d)/2）。
+    // 用「左上角 / 靠外一段」这种说法，跟他眼睛在画面上看到的方位是同一套。
+    var sx = it.x - it.z;
+    var sy = it.x + it.z;
+    var midY = (R.w + R.d) / 2;
+    var qx = sx < -1.5 ? '左' : sx > 1.5 ? '右' : '中';
+    var qy = sy < midY - 1.5 ? '上' : sy > midY + 1.5 ? '下' : '中';
+    if (qx === '中' && qy === '中') out.push('房间中间');
+    else if (qx === '中') out.push(qy === '上' ? '靠里那一段' : '靠外那一段');
+    else if (qy === '中') out.push(qx === '左' ? '偏左那一段' : '偏右那一段');
+    else out.push(qx + qy + '角');
+    return out;
+  }
+
+  function lookNear(it, pool) {
+    var best = null;
+    var bestD = 1e9;
+    pool.forEach(function (m) {
+      if (m === it) return;
+      var dx = Math.abs(m.x - it.x) - ((+m.def.w || 1) + (+it.def.w || 1)) / 2;
+      var dz = Math.abs(m.z - it.z) - ((+m.def.d || 1) + (+it.def.d || 1)) / 2;
+      var d = Math.max(0, dx) + Math.max(0, dz);
+      if (d < bestD) { bestD = d; best = m; }
+    });
+    return bestD <= 0.55 ? best : null;
+  }
+
+  function roomLookText() {
+    try {
+      var R = PR.ROOM || { w: 8, d: 8 };
+      var floor = [];
+      var wall = [];
+      state.items.forEach(function (it) {
+        if (!it || !it.def) return;
+        (it.wall ? wall : floor).push(it);
+      });
+      if (!floor.length && !wall.length) return '';
+      var main = floor.filter(function (it) { return LOOK_MAIN.indexOf(it.def.id) >= 0; });
+      var buckets = [];
+      var byId = {};
+      floor.forEach(function (it) {
+        if (!byId[it.def.id]) { byId[it.def.id] = { def: it.def, list: [] }; buckets.push(byId[it.def.id]); }
+        byId[it.def.id].list.push(it);
+      });
+      buckets.sort(function (a, b) {
+        var ia = LOOK_MAIN.indexOf(a.def.id);
+        var ib = LOOK_MAIN.indexOf(b.def.id);
+        if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+        return (b.def.w * b.def.d) - (a.def.w * a.def.d);
+      });
+      var parts = [];
+      buckets.slice(0, 18).forEach(function (b) {
+        var one = b.list[0];
+        var words = lookZone(one);
+        var near = lookNear(one, main);
+        if (near && near.def.id !== b.def.id) words.push('挨着' + near.def.name);
+        // 鱼缸里几条鱼：她要是被问「缸里几条」就答得上来
+        if (b.def.id === 'fishtank') {
+          var fdata = one.group && one.group.userData && one.group.userData.fish;
+          if (fdata && fdata.list && fdata.list.length) words.push('里面 ' + fdata.list.length + ' 条小鱼');
+        }
+        var n = b.list.length > 1 ? ' ×' + b.list.length : '';
+        parts.push(b.def.name + n + (words.length ? '（' + words.join('、') + '）' : ''));
+      });
+      var lines = [];
+      var intro = '我住的房间 ' + R.w + '×' + R.d + ' 米。北墙有窗，窗外是风景，墙上挂着画、一层小隔板和挂钟；西墙挂着串灯和钟；东边和南边是敞开的（能直接看到外面）。';
+      lines.push(intro);
+      lines.push('地上一共 ' + floor.length + ' 件东西：' + parts.join('；') + '。');
+      if (wall.length) {
+        var wl = {};
+        wall.forEach(function (it) {
+          var w = it.wall === 'north' ? '北墙' : it.wall === 'west' ? '西墙' : it.wall === 'east' ? '东墙' : '南墙';
+          wl[w] = (wl[w] || 0) + 1;
+        });
+        lines.push('墙上：' + Object.keys(wl).map(function (k) { return k + '上挂了 ' + wl[k] + ' 样东西'; }).join('，') + '。');
+      }
+      try {
+        var t = PR.roomlife && PR.roomlife.nextTask ? PR.roomlife.nextTask() : null;
+        if (t && t.reason && t.kind && t.kind !== 'none' && t.reason.indexOf('不急') < 0) {
+          lines.push('现在屋里还有件事没做：' + t.reason + '。');
+        }
+      } catch (err) { /* 任务算不出来就不提 */ }
+      return lines.join('\n').slice(0, 900);
+    } catch (err) { return ''; }
+  }
+
+  // 房间一有变动就顺手把这段话推给宿主，手机那边的聊天也能用上（宿主会缓存）。
+  function pushLook() {
+    try {
+      var text = roomLookText();
+      if (!text || text === lookSent) return;
+      lookSent = text;
+      fetch('/room/look', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text }),
+      }).catch(function () { /* 宿主没开就算了 */ });
+    } catch (err) { /* ignore */ }
+  }
+  function queueLook() {
+    if (lookTimer) return;
+    lookTimer = setTimeout(function () { lookTimer = 0; pushLook(); }, 1500);
+  }
+
   function save() {
     try {
-      var data = { v: 1, night: state.night, floor: [], wall: [] };
+      var data = { v: 1, night: state.night, tankSeed: 1, floor: [], wall: [] };
       state.items.forEach(function (it) {
         if (it.wall) {
           data.wall.push({ id: it.def.id, wall: it.wall, u: +it.u.toFixed(3), y: +it.y.toFixed(3), variant: it.variant, uid: it.uid });
@@ -1767,6 +1934,7 @@
     refreshAnchors();
     if (PR.roomVisuals) PR.roomVisuals.setItems(state.items);
     roomLifeRefresh();
+    queueLook();
   }
 
   // Registered once at boot: commands must work before the first save().
@@ -1807,6 +1975,11 @@
           if (state.char && state.char.obj && state.char.obj.isReading && state.char.obj.isReading()) state.char.obj.stopRead();
           if (PR.roomlife) PR.roomlife.feedCat();
         },
+        feedfish: function () {
+          if (state.char && state.char.obj && state.char.obj.isReading && state.char.obj.isReading()) state.char.obj.stopRead();
+          if (state.char && state.char.obj && state.char.obj.playExtra) state.char.obj.playExtra('自制:浇水-A');
+          if (PR.roomlife) PR.roomlife.feedFish();
+        },
         tidy: function () {
           if (state.char && state.char.obj && state.char.obj.isReading && state.char.obj.isReading()) state.char.obj.stopRead();
           if (PR.roomlife) PR.roomlife.tidyBed();
@@ -1836,9 +2009,28 @@
         state.night = true;
         world.setNight(true);
       }
+      seedFishTank(data);
       } else {
       applyDefaults();
     }
+  }
+
+  // 老存档升级到「鱼缸」这一版时补一个缸：只补一次，补完在存档里记一笔，
+  // 之后用户自己把缸删掉就不会再被塞回来。
+  function seedFishTank(data) {
+    if (!data || data.tankSeed) return false;
+    for (var i = 0; i < state.items.length; i++) {
+      if (state.items[i].def && state.items[i].def.id === 'fishtank') return false;
+    }
+    var def = defById('fishtank');
+    if (!def) return false;
+    try {
+      spawn(def, { x: 0.42, z: 1.2, rot: Math.PI / 2 });
+    } catch (err) {
+      return false;
+    }
+    save();
+    return true;
   }
 
   function resetLayout() {
@@ -1857,6 +2049,97 @@
   }
 
   // ------------------------------------------------------------------- loop
+  // 鱼缸：鱼的心情来自 room-life 的 room.tank.fedAt（fishMood 1 → 0.08）。
+  // 满血时绕着缸里游、尾巴摆得勤；饿了就沉到砂石上、几乎不动、身子往下垂。
+  // 刚喂完 fish.feedT 那两秒，鱼会浮上来抢食，缸里飘一层鱼食。
+  function updateFish(now) {
+    var dt = state.lastFishT ? Math.min(0.06, (now - state.lastFishT) / 1000) : 0.016;
+    state.lastFishT = now;
+    var t = now / 1000;
+    var mood = 1;
+    var fedAt = 0;
+    if (PR.roomlife) {
+      try {
+        mood = PR.roomlife.fishMood ? PR.roomlife.fishMood() : 1;
+        fedAt = PR.roomlife.fishFedAt ? PR.roomlife.fishFedAt() : 0;
+      } catch (err) { mood = 1; }
+    }
+    if (!(mood >= 0)) mood = 1;
+    for (var i = 0; i < state.items.length; i++) {
+      var fish = state.items[i].group && state.items[i].group.userData && state.items[i].group.userData.fish;
+      if (!fish) continue;
+      if (fish.seenFedAt !== fedAt) {
+        fish.seenFedAt = fedAt;
+        // 只有「刚喂过」才抢食；把 fedAt 往前改（清档、导入旧存档）不该冒一波鱼食
+        if (fedAt && Math.abs(now - fedAt) < 8000) fish.feedT = 2.4;
+      }
+      fish.mood = mood;
+      // 游速：满血时也是一条慢慢晃的鱼（一圈十几秒），饿到极限（三天）几乎停在原地。
+      // 原来 0.5 + 1.5*mood 太快，一圈不到两秒，看着像在赶路。
+      var pace = 0.05 + 0.35 * mood;
+      fish.phase += dt * pace;
+      var bedY = (fish.floorY || 1.13) + 0.055;
+      // 缸内可用空间：水体内壁 ±0.70 / ±0.26，水皮 1.665，砂面约 1.21。
+      // 留出鱼身半长（~0.09）和尾巴，硬边界之外再钳一次——不许穿玻璃、不许钻砂、不许出水。
+      var HX = 0.56;
+      var HZ = 0.15;
+      var LOWY = 1.245;
+      var HIGHY = 1.60;
+      for (var k = 0; k < fish.list.length; k++) {
+        var f = fish.list[k];
+        var a = fish.phase * f.sp + f.ph;
+        // 每条鱼按自己离缸壁多远分到不同的摆幅，靠边的鱼摆得小一点，不会贴着玻璃来回蹭
+        var amp = 0.10 + 0.26 * mood;
+        var ampX = Math.max(0.02, Math.min(amp, HX - Math.abs(f.x0)));
+        var ampZ = Math.max(0.02, Math.min(amp * 0.5, HZ - Math.abs(f.z0)));
+        var x = f.x0 + Math.sin(a * 1.15) * ampX;
+        var z = f.z0 + Math.cos(a * 0.95) * ampZ;
+        var y = bedY + 0.06 + f.y0 * (0.16 + 0.30 * mood) + Math.sin(a * 0.85 + f.ph) * 0.035 * mood;
+        if (fish.feedT > 0) y += Math.sin(Math.min(1, fish.feedT / 1.2) * Math.PI) * 0.085;
+        // 兜底硬钳：任何参数组合都不许把鱼送出缸
+        x = Math.max(-HX, Math.min(HX, x));
+        z = Math.max(-HZ, Math.min(HZ, z));
+        y = Math.max(LOWY, Math.min(HIGHY, y));
+        var px = f.g.position.x;
+        var pz = f.g.position.z;
+        f.g.position.set(x, y, z);
+        var dx = x - px;
+        var dz = z - pz;
+        // 慢慢转身：方向按角度插值，别一帧甩头（慢游时帧间位移小，直接 atan2 会抖）
+        if (Math.abs(dx) + Math.abs(dz) > 0.0004) {
+          var want = Math.atan2(dx, dz);
+          if (typeof f.yaw !== 'number') f.yaw = want;
+          var diff = ((want - f.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          f.yaw += diff * Math.min(1, dt * 2.2);
+          f.g.rotation.y = f.yaw;
+        }
+        f.g.rotation.z = (1 - mood) * 0.5 * (k % 2 ? 1 : -1);
+        f.tail.rotation.y = Math.sin(fish.phase * 5 + f.ph) * (0.08 + 0.42 * mood);
+      }
+      // 气泡
+      for (var b = 0; b < fish.bubbles.length; b++) {
+        var bub = fish.bubbles[b];
+        bub.position.y += dt * (0.09 + 0.13 * mood);
+        bub.position.x += Math.sin(t * 1.3 + b) * dt * 0.01;
+        if (bub.position.y > (fish.waterTop || 1.62)) bub.position.y = (fish.floorY || 1.13) + 0.04;
+      }
+      // 水面呼吸 + 鱼食
+      if (fish.waterMat) fish.waterMat.opacity = 0.22 + 0.05 * (0.5 + 0.5 * Math.sin(t * 0.9));
+      if (fish.feedT > 0) {
+        fish.feedT = Math.max(0, fish.feedT - dt);
+        fish.food.visible = true;
+        if (fish.foodMat) fish.foodMat.opacity = Math.min(0.9, fish.feedT * 0.7);
+        for (var d = 0; d < fish.food.children.length; d++) {
+          var fl = fish.food.children[d];
+          fl.position.y -= dt * (0.012 + 0.004 * d);
+        }
+      } else if (fish.food.visible) {
+        fish.food.visible = false;
+        for (var r = 0; r < fish.food.children.length; r++) fish.food.children[r].position.y += 0.0;
+      }
+    }
+  }
+
   function animateProps(now) {
     var t = now / 1000;
     for (var i = 0; i < state.items.length; i++) {
@@ -1867,6 +2150,7 @@
       robot.body.position.y = robot.baseY + Math.sin(t * 1.7) * 0.012;
       robot.eyeMat.emissiveIntensity = 0.55 + 0.35 * (0.5 + 0.5 * Math.sin(t * 2.4));
     }
+    updateFish(now);
   }
 
   var lastT = performance.now();
@@ -2020,11 +2304,13 @@
       PR.bus.on('room:water', refreshRoom);
       PR.bus.on('room:tidy', refreshRoom);
       PR.bus.on('room:feed', refreshRoom);
+      PR.bus.on('room:feedfish', refreshRoom);
       if (PR.memory) {
         PR.bus.on('room:clean', function () { PR.memory.add('action', '我把地擦干净了', 2, ['打扫']); });
         PR.bus.on('room:water', function () { PR.memory.add('action', '我给花浇了水', 2, ['打扫']); });
         PR.bus.on('room:tidy', function () { PR.memory.add('action', '我把床铺好了', 2, ['打扫']); });
         PR.bus.on('room:feed', function () { PR.memory.add('action', '我喂了猫', 2, ['猫']); });
+        PR.bus.on('room:feedfish', function () { PR.memory.add('action', '我喂了鱼', 2, ['鱼', '喂鱼']); });
         PR.bus.on('pet:sleep', function () { PR.memory.add('action', '我睡着了', 3, ['睡觉']); });
         PR.bus.on('pet:wake', function () { PR.memory.add('action', '我醒了', 3, ['睡觉']); });
         PR.bus.on('weather:change', function (e) {
@@ -2259,7 +2545,14 @@
     document.body.classList.toggle('embed', !e.data.interactive);
     applyClockAnchor();
   });
+  // 房间的「自述」：聊天时按这一段说话，手机那边也能从宿主缓存里拿到。
+  PR.look = {
+    text: function () { return roomLookText(); },
+    push: function () { return pushLook(); },
+  };
+
   window.__purpleRoom = {
+    look: function () { return roomLookText(); },
     debugAmbient: function () { return (state.char && state.char.obj.playRandomLibrary) ? state.char.obj.playRandomLibrary() : null; },
     get items() { return state.items.length; },
     get char() { return { x: state.char.x, z: state.char.z }; },
@@ -2350,6 +2643,50 @@
     },
     get selected() { return state.selected ? state.selected.def.name : null; },
     get placing() { return state.placing ? state.placing.def.name : null; },
+    // 验收用：鱼缸摆没摆、鱼有几条、喂没喂、鱼现在活络不活络
+    debugFish: function () {
+      var tank = tankItem();
+      var fish = tank && tank.group.userData && tank.group.userData.fish;
+      var round = function (n) { return Math.round(n * 1000) / 1000; };
+      return {
+        tank: !!tank,
+        pos: tank ? { x: tank.x, z: tank.z, rot: tank.rot } : null,
+        count: fish ? fish.list.length : 0,
+        mood: PR.roomlife && PR.roomlife.fishMood ? round(PR.roomlife.fishMood()) : null,
+        fedAt: PR.roomlife && PR.roomlife.fishFedAt ? PR.roomlife.fishFedAt() : null,
+        feedT: fish ? Math.round(fish.feedT * 100) / 100 : null,
+        fishY: fish ? fish.list.map(function (f) { return round(f.g.position.y); }) : [],
+        // 缸内边界（水体 ±0.70/±0.26，水皮 1.665，砂面 ~1.21）：越界就是穿模
+        fishPos: fish ? fish.list.map(function (f) {
+          return { x: round(f.g.position.x), y: round(f.g.position.y), z: round(f.g.position.z) };
+        }) : [],
+      };
+    },
+    // 验收用：往房间里放一件家具（不点家具面板）。
+    debugSpawn: function (id, x, z, rot) {
+      var def = defById(id);
+      if (!def) return false;
+      spawn(def, { x: +x || 0, z: +z || 0, rot: +rot || 0 });
+      roomLifeRefresh();
+      rebuildNav();
+      save();
+      return true;
+    },
+    debugFeedFish: function () { return PR.roomlife && PR.roomlife.feedFish ? PR.roomlife.feedFish() : 0; },
+    // 验收用：把房间调成「只有鱼饿着」，然后立刻让一次喂鱼任务开工
+    debugChoreFish: function () {
+      if (!PR.roomlife) return false;
+      var r = PR.roomlife.load() || PR.store.state.room;
+      var now = Date.now();
+      r.dust = { floor: [], items: [] };
+      r.plants = (r.plants || []).map(function (p) { return { id: p.id, water: 3 }; });
+      r.bed = { tidyAt: now };
+      r.cat = { fedAt: now };
+      r.tank = { fedAt: now - 3 * 86400000 };
+      PR.store.save();
+      if (PR.roomVisuals) PR.roomVisuals.refresh();
+      return maybeChore(true);
+    },
     get layout() { return state.items.map(function (it) { return { id: it.def.id, w: it.def.w, d: it.def.d, flat: !!it.def.flat, x: it.x, z: it.z, rot: it.rot, wall: it.wall, u: it.u, y: it.y }; }); },
   };
 
